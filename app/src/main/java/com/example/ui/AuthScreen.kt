@@ -1,5 +1,6 @@
 package com.example.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -23,8 +24,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Factory
 import androidx.compose.material.icons.filled.Inventory
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -55,16 +58,17 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import androidx.compose.material3.minimumInteractiveComponentSize
 import com.example.R
 import com.example.firebase.attemptAutoSignIn
 import com.example.firebase.onGoogleSignInClicked
 import com.example.ui.theme.ForestEmerald
-import com.example.ui.theme.ForestEmeraldDark
-import com.example.ui.theme.GrainAmberBright
+import com.example.ui.theme.LocalIsDarkTheme
 
 @Composable
 fun AuthScreen(
-    onAuthSuccess: () -> Unit
+    onAuthSuccess: () -> Unit,
+    onToggleDarkMode: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -86,33 +90,65 @@ fun AuthScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(ForestEmeraldDark, ForestEmerald, MaterialTheme.colorScheme.background)
-                )
-            )
+            .background(MaterialTheme.colorScheme.background)
             .windowInsetsPadding(WindowInsets.safeDrawing),
         contentAlignment = Alignment.Center
     ) {
+        val isDarkNow = LocalIsDarkTheme.current
         Column(
             modifier = Modifier
-                .widthIn(max = 540.dp)
+                .widthIn(max = 500.dp)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            if (onToggleDarkMode != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    Surface(
+                        onClick = onToggleDarkMode,
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("auth_theme_toggle_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isDarkNow) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                                contentDescription = null,
+                                tint = if (isDarkNow) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (isDarkNow) "White Mode" else "Dark Mode",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
             Card(
                 shape = RoundedCornerShape(20.dp),
-                elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
                 Column {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(190.dp)
+                            .height(176.dp)
                     ) {
                         Image(
                             painter = painterResource(id = R.drawable.img_plant_hero_1795156367931),
@@ -152,15 +188,15 @@ fun AuthScreen(
                                 .padding(16.dp)
                         ) {
                             Surface(
-                                color = GrainAmberBright,
-                                shape = RoundedCornerShape(6.dp)
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                shape = RoundedCornerShape(999.dp)
                             ) {
                                 Text(
                                     text = "10K AGRI OPS • ALL PLANTS",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = ForestEmeraldDark,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
                                     fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                 )
                             }
                             Spacer(modifier = Modifier.height(6.dp))
@@ -182,10 +218,22 @@ fun AuthScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
-                        FeatureRow(Icons.Filled.Inventory, "Real-Time Inventory & Recovery Loop", "Tracks opening stock, recovered kg, dispatches & days of cover.")
-                        FeatureRow(Icons.Filled.LocalShipping, "Dispatch & Customer Order Link", "Instant stock-out deductions and order fulfillment tracking.")
-                        FeatureRow(Icons.Filled.Factory, "Order-Driven Production Queue", "Prioritizes MIXING/CONVEYOR & GRINDING lines automatically.")
-                        FeatureRow(Icons.Filled.AutoAwesome, "10K Agri bot Assistant", "Live AI stockout risk insights, BOM alerts & multi-turn shift planning.")
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                FeatureRow(Icons.Filled.Inventory, "Real-Time Inventory & Recovery Loop", "Tracks opening stock, recovered kg, dispatches & days of cover.")
+                                FeatureRow(Icons.Filled.LocalShipping, "Dispatch & Customer Order Link", "Instant stock-out deductions and order fulfillment tracking.")
+                                FeatureRow(Icons.Filled.Factory, "Order-Driven Production Queue", "Prioritizes MIXING/CONVEYOR & GRINDING lines automatically.")
+                                FeatureRow(Icons.Filled.AutoAwesome, "10K Agri bot Assistant", "Live AI stockout risk insights, BOM alerts & multi-turn shift planning.")
+                            }
+                        }
 
                         if (errorMessage != null) {
                             Surface(

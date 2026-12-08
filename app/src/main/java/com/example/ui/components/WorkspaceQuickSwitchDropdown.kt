@@ -61,6 +61,7 @@ fun WorkspaceQuickSwitchDropdown(
     modifier: Modifier = Modifier,
     lastSharedWorkspaceId: String = "",
     compactTopBarMode: Boolean = true,
+    onDarkSidebar: Boolean = false,
     triggerTag: String = "topbar_workspace_role_chip"
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -113,53 +114,67 @@ fun WorkspaceQuickSwitchDropdown(
 
     Box(modifier = modifier) {
         if (compactTopBarMode) {
+            val pillBg = if (!isWorkspaceOwner) {
+                MaterialTheme.colorScheme.primaryContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant
+            }
+            val pillBorder = if (!isWorkspaceOwner) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            }
+            val pillFg = if (!isWorkspaceOwner) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            }
             Surface(
                 onClick = { expanded = true },
-                color = if (!isWorkspaceOwner) {
-                    MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.28f)
-                } else {
-                    Color.White.copy(alpha = 0.18f)
-                },
-                shape = RoundedCornerShape(8.dp),
-                border = if (!isWorkspaceOwner) {
-                    BorderStroke(1.dp, Color.White.copy(alpha = 0.45f))
-                } else null,
+                color = pillBg,
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, pillBorder),
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .testTag(triggerTag)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(
                         imageVector = if (isWorkspaceOwner) Icons.Filled.HomeWork else Icons.Filled.SwapHoriz,
                         contentDescription = "Quick switch workspace",
-                        tint = Color.White,
+                        tint = pillFg,
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
                         text = compactTriggerLabel,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = Color.White,
+                        color = pillFg,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Icon(
                         imageVector = Icons.Filled.KeyboardArrowDown,
                         contentDescription = "Open workspace switcher",
-                        tint = Color.White,
+                        tint = pillFg,
                         modifier = Modifier.size(16.dp)
                     )
                 }
             }
         } else {
+            val boxBg = if (onDarkSidebar) Color.White.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant
+            val boxBorder = if (onDarkSidebar) Color.White.copy(alpha = 0.20f) else MaterialTheme.colorScheme.outlineVariant
+            val boxFg = if (onDarkSidebar) Color.White else MaterialTheme.colorScheme.onSurface
+            val boxSubFg = if (onDarkSidebar) Color.White.copy(alpha = 0.80f) else MaterialTheme.colorScheme.onSurfaceVariant
+            val boxIconTint = if (onDarkSidebar) Color.White else MaterialTheme.colorScheme.primary
             Surface(
                 onClick = { expanded = true },
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                color = boxBg,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, boxBorder),
                 modifier = Modifier
                     .fillMaxWidth()
                     .minimumInteractiveComponentSize()
@@ -175,7 +190,7 @@ fun WorkspaceQuickSwitchDropdown(
                     Icon(
                         imageVector = if (isWorkspaceOwner) Icons.Filled.HomeWork else Icons.Filled.SwapHoriz,
                         contentDescription = "Active workspace",
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = boxIconTint,
                         modifier = Modifier.size(20.dp)
                     )
                     Column(modifier = Modifier.weight(1f)) {
@@ -186,6 +201,7 @@ fun WorkspaceQuickSwitchDropdown(
                                 "Shared: ${activeOption?.workspaceName ?: "Bulacan Plant"}"
                             },
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = boxFg,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -196,7 +212,7 @@ fun WorkspaceQuickSwitchDropdown(
                                 "${activeRole.label} • ${activeOption?.ownerEmail?.ifBlank { activeWorkspaceOwnerId } ?: activeWorkspaceOwnerId}"
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = boxSubFg,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -204,7 +220,7 @@ fun WorkspaceQuickSwitchDropdown(
                     Icon(
                         imageVector = Icons.Filled.KeyboardArrowDown,
                         contentDescription = "Open workspace dropdown",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = boxSubFg
                     )
                 }
             }

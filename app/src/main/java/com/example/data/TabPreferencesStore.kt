@@ -22,6 +22,7 @@ object TabPreferencesStore {
     private val KEY_PRIORITY_CUSTOMIZED = booleanPreferencesKey("priority_products_customized")
     private val KEY_PRIORITY_PRODUCT_KEYS = stringSetPreferencesKey("priority_product_keys")
     private val KEY_PRESELECTED_DISPATCH_PLANT = stringPreferencesKey("preselected_dispatch_plant")
+    private val KEY_DARK_MODE_ENABLED = booleanPreferencesKey("dark_mode_enabled")
 
     data class PriorityProductPrefs(
         val hideNonPriority: Boolean = true,
@@ -160,6 +161,17 @@ object TabPreferencesStore {
             } else {
                 prefs[selectedWorkspaceKey(signedInUid)] = cleaned
             }
+        }
+    }
+
+    fun observeDarkModeEnabled(context: Context): Flow<Boolean> =
+        context.applicationContext.plantUiDataStore.data.map { prefs ->
+            prefs[KEY_DARK_MODE_ENABLED] ?: false
+        }
+
+    suspend fun setDarkModeEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.plantUiDataStore.edit { prefs ->
+            prefs[KEY_DARK_MODE_ENABLED] = enabled
         }
     }
 }

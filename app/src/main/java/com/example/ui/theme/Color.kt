@@ -1,58 +1,134 @@
 package com.example.ui.theme
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.graphics.Color
 
-// 10K Agri Feeds – Bulacan Plant Industrial Agri-Tech Palette
-val ForestEmerald = Color(0xFF1A422A)
-val ForestEmeraldDark = Color(0xFF102A1B)
-val ForestEmeraldContainer = Color(0xFFD5F0DC)
-val OnForestEmeraldContainer = Color(0xFF0A2916)
+// 10K Agri Feeds – Forest Emerald, Amber & Crisp White / Dark Slate Palette
+val ForestEmerald = Color(0xFF164E36)
+val ForestEmeraldDark = Color(0xFF0F3826)
+val ForestEmeraldBright = Color(0xFF34D399)
+val ForestEmeraldContainer = Color(0xFFE5F1EB)
+val OnForestEmeraldContainer = Color(0xFF164E36)
 
-val GrainAmber = Color(0xFFD97706)
-val GrainAmberBright = Color(0xFFF59E0B)
-val GrainAmberContainer = Color(0xFFFEF3C7)
-val OnGrainAmberContainer = Color(0xFF451A03)
+val GrainAmber = Color(0xFFC98A1F)
+val GrainAmberBright = Color(0xFFC98A1F)
+val GrainAmberContainer = Color(0xFFFDF3DF)
+val OnGrainAmberContainer = Color(0xFF8F5C07)
 
-val SlateTeal = Color(0xFF0F766E)
-val SlateTealContainer = Color(0xFFCCFBF1)
-val OnSlateTealContainer = Color(0xFF042F2E)
+val SlateTeal = Color(0xFF2D6A62)
+val SlateTealContainer = Color(0xFFE6F2F0)
+val OnSlateTealContainer = Color(0xFF1A433E)
 
-val LightBackground = Color(0xFFF4F6F4)
+val LightBackground = Color(0xFFFFFFFF)
 val LightSurface = Color(0xFFFFFFFF)
-val LightSurfaceVariant = Color(0xFFE8ECE9)
-val LightOutline = Color(0xFFCBD5CE)
-val LightTextPrimary = Color(0xFF111C16)
-val LightTextSecondary = Color(0xFF4B5E52)
+val LightSurfaceVariant = Color(0xFFF8F9FA)
+val LightOutline = Color(0xFFD0D5DD)
+val LightOutlineVariant = Color(0xFFE4E7EC)
+val LightTextPrimary = Color(0xFF111827)
+val LightTextSecondary = Color(0xFF4B5563)
 
-val DarkBackground = Color(0xFF0E1511)
-val DarkSurface = Color(0xFF16201A)
-val DarkSurfaceVariant = Color(0xFF213027)
-val DarkOutline = Color(0xFF34493D)
-val DarkTextPrimary = Color(0xFFEAF2EC)
-val DarkTextSecondary = Color(0xFFA7BCB0)
+val DarkBackground = Color(0xFF0F1412)
+val DarkSurface = Color(0xFF171D1B)
+val DarkSurfaceVariant = Color(0xFF202825)
+val DarkOutline = Color(0xFF394641)
+val DarkOutlineVariant = Color(0xFF2B3531)
+val DarkTextPrimary = Color(0xFFF3F4F6)
+val DarkTextSecondary = Color(0xFF9CA3AF)
 
-// Operational Status Semantic Colors (Tuned for cohesive Dark Mode contrast)
-val StatusCritical = Color(0xFFDC2626)
-val StatusCriticalContainer = Color(0xFF3E1619)
-val OnStatusCriticalContainer = Color(0xFFFECACA)
-val StatusWatch = Color(0xFFD97706)
-val StatusWatchContainer = Color(0xFF3B2809)
-val OnStatusWatchContainer = Color(0xFFFDE68A)
-val StatusHealthy = Color(0xFF16A34A)
-val StatusHealthyContainer = Color(0xFF113520)
-val OnStatusHealthyContainer = Color(0xFFBBF7D0)
-val StatusInProgress = Color(0xFF0284C7)
-val StatusInProgressContainer = Color(0xFF0E2C42)
-val OnStatusInProgressContainer = Color(0xFFBAE6FD)
+// Operational Status Semantic Colors (Adapt automatically between White Mode and Dark Mode)
+val StatusCritical: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = if (LocalIsDarkTheme.current) Color(0xFFF87171) else Color(0xFFB42318)
 
-val DarkChartTrack = Color(0xFF283A30)
+val StatusCriticalContainer: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = if (LocalIsDarkTheme.current) Color(0xFF3F1518) else Color(0xFFFEE4E2)
 
-val StatusCriticalTextLight = Color(0xFFB91C1C)
-val StatusCriticalTextDark = Color(0xFFFCA5A5)
-val StatusHealthyTextLight = Color(0xFF15803D)
-val StatusHealthyTextDark = Color(0xFF4ADE80)
-val StatusWatchTextLight = Color(0xFFB45309)
-val StatusWatchTextDark = Color(0xFFFBBF24)
+val OnStatusCriticalContainer: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = if (LocalIsDarkTheme.current) Color(0xFFFCA5A5) else Color(0xFFB42318)
+
+val StatusWatch: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = if (LocalIsDarkTheme.current) Color(0xFFFBBF24) else Color(0xFFC98A1F)
+
+val StatusWatchContainer: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = if (LocalIsDarkTheme.current) Color(0xFF3B2B10) else Color(0xFFFDF3DF)
+
+val OnStatusWatchContainer: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = if (LocalIsDarkTheme.current) Color(0xFFFDE68A) else Color(0xFF8F5C07)
+
+val StatusHealthy: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = if (LocalIsDarkTheme.current) Color(0xFF34D399) else Color(0xFF164E36)
+
+val StatusHealthyContainer: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = if (LocalIsDarkTheme.current) Color(0xFF133A29) else Color(0xFFE5F1EB)
+
+val OnStatusHealthyContainer: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = if (LocalIsDarkTheme.current) Color(0xFFA7F3D0) else Color(0xFF164E36)
+
+val StatusInProgress: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = if (LocalIsDarkTheme.current) Color(0xFF5EEAD4) else Color(0xFF2D6A62)
+
+val StatusInProgressContainer: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = if (LocalIsDarkTheme.current) Color(0xFF123633) else Color(0xFFE6F2F0)
+
+val OnStatusInProgressContainer: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = if (LocalIsDarkTheme.current) Color(0xFF99F6E4) else Color(0xFF1A433E)
+
+val StatusNeutralContainer: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = if (LocalIsDarkTheme.current) Color(0xFF262E2B) else Color(0xFFF2F4F7)
+
+val OnStatusNeutralContainer: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = if (LocalIsDarkTheme.current) Color(0xFFD1D5DB) else Color(0xFF344054)
+
+val DarkChartTrack: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = if (LocalIsDarkTheme.current) Color(0xFF26302C) else Color(0xFFEAECF0)
+
+val StatusCriticalTextLight = Color(0xFFB42318)
+val StatusCriticalTextDark: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = if (LocalIsDarkTheme.current) Color(0xFFF87171) else Color(0xFFB42318)
+
+val StatusHealthyTextLight = Color(0xFF164E36)
+val StatusHealthyTextDark: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = if (LocalIsDarkTheme.current) Color(0xFF34D399) else Color(0xFF164E36)
+
+val StatusWatchTextLight = Color(0xFF8F5C07)
+val StatusWatchTextDark: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = if (LocalIsDarkTheme.current) Color(0xFFFBBF24) else Color(0xFF8F5C07)
 
 val MessengerBlue = Color(0xFF0084FF)
 val MessengerBlueDark = Color(0xFF0066CC)

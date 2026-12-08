@@ -83,7 +83,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -115,7 +114,7 @@ import com.example.ui.components.PendingInvitesSectionCard
 import com.example.ui.components.WorkspaceQuickSwitchDropdown
 import com.example.ui.components.copyReportTextToClipboard
 import com.example.ui.theme.ForestEmerald
-import com.example.ui.theme.ForestEmeraldDark
+import com.example.ui.theme.ForestEmeraldContainer
 import com.example.ui.theme.GrainAmber
 import com.example.ui.theme.SlateTeal
 import com.example.ui.theme.StatusCritical
@@ -417,18 +416,15 @@ fun TeamAccessScreen(
             // 1. Header Banner
             item {
                 Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     shape = RoundedCornerShape(18.dp),
                     modifier = Modifier.fillMaxWidth(),
-                    shadowElevation = 2.dp
+                    shadowElevation = 1.dp
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(
-                                Brush.linearGradient(
-                                    colors = listOf(ForestEmerald, ForestEmeraldDark)
-                                )
-                            )
                             .padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -445,13 +441,13 @@ fun TeamAccessScreen(
                                 Box(
                                     modifier = Modifier
                                         .size(44.dp)
-                                        .background(Color.White.copy(alpha = 0.14f), CircleShape),
+                                        .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Group,
                                         contentDescription = null,
-                                        tint = Color.White,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                         modifier = Modifier.size(24.dp)
                                     )
                                 }
@@ -459,7 +455,7 @@ fun TeamAccessScreen(
                                     Text(
                                         text = "Team & Shared Access",
                                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                                        color = Color.White
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
                                         text = if (isWorkspaceOwner) {
@@ -468,20 +464,20 @@ fun TeamAccessScreen(
                                             "Shared Plant • Owner: ${activeOption?.ownerEmail?.ifBlank { activeWorkspaceOwnerId } ?: activeWorkspaceOwnerId}"
                                         },
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = Color.White.copy(alpha = 0.85f),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
 
-                            RoleBadgeChip(role = activeRole, onDarkSurface = true)
+                            RoleBadgeChip(role = activeRole, onDarkSurface = false)
                         }
 
                         Text(
                             text = activeRole.summary,
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.9f)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
                         FlowRow(
@@ -492,8 +488,8 @@ fun TeamAccessScreen(
                                 Button(
                                     onClick = { showInviteDialog = true },
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color.White,
-                                        contentColor = ForestEmerald
+                                        containerColor = ForestEmerald,
+                                        contentColor = Color.White
                                     ),
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
@@ -506,7 +502,8 @@ fun TeamAccessScreen(
                                 }
                             } else {
                                 Surface(
-                                    color = Color.White.copy(alpha = 0.14f),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                     shape = RoundedCornerShape(10.dp)
                                 ) {
                                     Row(
@@ -517,13 +514,13 @@ fun TeamAccessScreen(
                                         Icon(
                                             imageVector = Icons.Outlined.Lock,
                                             contentDescription = null,
-                                            tint = Color.White,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Text(
                                             text = "Only Admins can invite or edit team roles",
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = Color.White
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                 }
@@ -532,8 +529,8 @@ fun TeamAccessScreen(
                             if (!isWorkspaceOwner) {
                                 OutlinedButton(
                                     onClick = { confirmLeaveShared = true },
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
@@ -1707,23 +1704,23 @@ fun RoleBadgeChip(
         Color.White.copy(alpha = 0.2f)
     } else {
         when (role) {
-            WorkspaceRole.ADMIN -> ForestEmerald.copy(alpha = 0.14f)
-            WorkspaceRole.OPERATOR -> StatusInProgress.copy(alpha = 0.14f)
-            WorkspaceRole.VIEWER -> GrainAmber.copy(alpha = 0.16f)
+            WorkspaceRole.ADMIN -> com.example.ui.theme.StatusHealthyContainer
+            WorkspaceRole.OPERATOR -> com.example.ui.theme.StatusWatchContainer
+            WorkspaceRole.VIEWER -> com.example.ui.theme.StatusNeutralContainer
         }
     }
     val fgColor = if (onDarkSurface) {
         Color.White
     } else {
         when (role) {
-            WorkspaceRole.ADMIN -> ForestEmerald
-            WorkspaceRole.OPERATOR -> SlateTeal
-            WorkspaceRole.VIEWER -> GrainAmber
+            WorkspaceRole.ADMIN -> com.example.ui.theme.OnStatusHealthyContainer
+            WorkspaceRole.OPERATOR -> com.example.ui.theme.OnStatusWatchContainer
+            WorkspaceRole.VIEWER -> com.example.ui.theme.OnStatusNeutralContainer
         }
     }
     Surface(
         color = bgColor,
-        shape = RoundedCornerShape(8.dp)
+        shape = RoundedCornerShape(999.dp)
     ) {
         Text(
             text = labelOverride ?: role.label,

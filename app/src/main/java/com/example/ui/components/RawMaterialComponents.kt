@@ -944,6 +944,7 @@ fun RawMaterialProjectionCard(
             val scaleMaxKg = max(max(mat.currentStockKg, proj.reorderTriggerKg * 1.5), 100.0)
             val fillFrac = (mat.currentStockKg / scaleMaxKg).toFloat().coerceIn(0f, 1f)
             val triggerFrac = (proj.reorderTriggerKg / scaleMaxKg).toFloat().coerceIn(0.05f, 0.95f)
+            val trackColor = DarkChartTrack
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Canvas(
                     modifier = Modifier
@@ -951,7 +952,7 @@ fun RawMaterialProjectionCard(
                         .height(10.dp)
                 ) {
                     drawRoundRect(
-                        color = DarkChartTrack,
+                        color = trackColor,
                         cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx()),
                         size = size
                     )

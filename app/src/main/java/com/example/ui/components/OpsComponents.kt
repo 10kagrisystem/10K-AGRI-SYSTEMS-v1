@@ -121,13 +121,13 @@ fun StockStatusBadge(status: StockHealthStatus) {
     }
     Surface(
         color = bg,
-        shape = RoundedCornerShape(6.dp)
+        shape = RoundedCornerShape(999.dp)
     ) {
         Text(
             text = status.badgeText,
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
             color = fg,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
         )
     }
 }
@@ -136,13 +136,13 @@ fun StockStatusBadge(status: StockHealthStatus) {
 fun StatusPill(label: String, bgColor: Color, textColor: Color) {
     Surface(
         color = bgColor,
-        shape = RoundedCornerShape(6.dp)
+        shape = RoundedCornerShape(999.dp)
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
             color = textColor,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
         )
     }
 }
@@ -210,6 +210,7 @@ fun StockVsDemandBarChart(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    val trackColor = DarkChartTrack
                     Canvas(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -217,7 +218,7 @@ fun StockVsDemandBarChart(
                     ) {
                         val barHeight = size.height * 0.42f
                         drawRoundRect(
-                            color = DarkChartTrack,
+                            color = trackColor,
                             topLeft = Offset(0f, 0f),
                             size = Size(size.width, barHeight),
                             cornerRadius = CornerRadius(4f, 4f)
@@ -229,7 +230,7 @@ fun StockVsDemandBarChart(
                             cornerRadius = CornerRadius(4f, 4f)
                         )
                         drawRoundRect(
-                            color = DarkChartTrack,
+                            color = trackColor,
                             topLeft = Offset(0f, barHeight + 3f),
                             size = Size(size.width, barHeight),
                             cornerRadius = CornerRadius(4f, 4f)

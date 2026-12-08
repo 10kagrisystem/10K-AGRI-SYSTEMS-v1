@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.EventNote
 import androidx.compose.material.icons.filled.Factory
@@ -64,6 +65,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Inventory
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.MailOutline
 import androidx.compose.material.icons.filled.RestartAlt
@@ -221,7 +223,9 @@ import com.example.ui.screens.SummaryScreen
 import com.example.ui.screens.TeamAccessScreen
 import com.example.ui.theme.FeedMillTheme
 import com.example.ui.theme.ForestEmerald
+import com.example.ui.theme.ForestEmeraldContainer
 import com.example.ui.theme.GrainAmber
+import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.StatusCritical
 import com.example.viewmodel.FeedInventoryViewModel
 import com.example.viewmodel.FeedMillViewModel
@@ -271,14 +275,39 @@ class MainActivity : ComponentActivity() {
         handleIncomingNavigationIntent(intent)
 
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+            statusBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
         )
         setContent {
             val openRawRequested by openRawMaterialsTrigger.collectAsStateWithLifecycle()
             val openTeamRequested by openTeamTrigger.collectAsStateWithLifecycle()
             val incomingInvitePrefill by incomingInvitePrefillTrigger.collectAsStateWithLifecycle()
-            FeedMillTheme {
+            val isDarkMode by TabPreferencesStore.observeDarkModeEnabled(this)
+                .collectAsStateWithLifecycle(initialValue = false)
+            val themeScope = rememberCoroutineScope()
+            val toggleDarkMode: () -> Unit = {
+                val targetDark = !isDarkMode
+                themeScope.launch {
+                    TabPreferencesStore.setDarkModeEnabled(this@MainActivity, targetDark)
+                }
+            }
+
+            LaunchedEffect(isDarkMode) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (isDarkMode) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (isDarkMode) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    }
+                )
+            }
+
+            FeedMillTheme(darkTheme = isDarkMode) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
@@ -289,7 +318,8 @@ class MainActivity : ComponentActivity() {
                         openTeamRequested = openTeamRequested,
                         onConsumeOpenTeam = { openTeamTrigger.value = false },
                         incomingInvitePrefill = incomingInvitePrefill,
-                        onClearIncomingInvitePrefill = { incomingInvitePrefillTrigger.value = "" }
+                        onClearIncomingInvitePrefill = { incomingInvitePrefillTrigger.value = "" },
+                        onToggleDarkMode = toggleDarkMode
                     )
                 }
             }
@@ -400,14 +430,18 @@ fun AppNavigation(
     openTeamRequested: Boolean = false,
     onConsumeOpenTeam: () -> Unit = {},
     incomingInvitePrefill: String = "",
-    onClearIncomingInvitePrefill: () -> Unit = {}
+    onClearIncomingInvitePrefill: () -> Unit = {},
+    onToggleDarkMode: () -> Unit = {}
 ) {
     val auth = remember { Firebase.auth }
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
 
     val user = currentUser
     if (user == null) {
-        AuthScreen(onAuthSuccess = {})
+        AuthScreen(
+            onAuthSuccess = {},
+            onToggleDarkMode = onToggleDarkMode
+        )
     } else {
         val resolvedEmail = user.email?.trim()?.takeIf { it.contains("@") }
             ?: user.providerData.firstNotNullOfOrNull { info ->
@@ -424,7 +458,8 @@ fun AppNavigation(
                 openTeamRequested = openTeamRequested,
                 onConsumeOpenTeam = onConsumeOpenTeam,
                 incomingInvitePrefill = incomingInvitePrefill,
-                onClearIncomingInvitePrefill = onClearIncomingInvitePrefill
+                onClearIncomingInvitePrefill = onClearIncomingInvitePrefill,
+                onToggleDarkMode = onToggleDarkMode
             )
         }
     }
@@ -440,7 +475,8 @@ private fun WorkspaceHost(
     openTeamRequested: Boolean,
     onConsumeOpenTeam: () -> Unit,
     incomingInvitePrefill: String = "",
-    onClearIncomingInvitePrefill: () -> Unit = {}
+    onClearIncomingInvitePrefill: () -> Unit = {},
+    onToggleDarkMode: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -715,7 +751,8 @@ private fun WorkspaceHost(
             openRawMaterialsRequested = openRawMaterialsRequested,
             onConsumeOpenRawMaterials = onConsumeOpenRawMaterials,
             openTeamRequested = openTeamRequested,
-            onConsumeOpenTeam = onConsumeOpenTeam
+            onConsumeOpenTeam = onConsumeOpenTeam,
+            onToggleDarkMode = onToggleDarkMode
         )
     }
 }
@@ -747,7 +784,8 @@ fun MainOpsShell(
     openRawMaterialsRequested: Boolean = false,
     onConsumeOpenRawMaterials: () -> Unit = {},
     openTeamRequested: Boolean = false,
-    onConsumeOpenTeam: () -> Unit = {}
+    onConsumeOpenTeam: () -> Unit = {},
+    onToggleDarkMode: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1105,154 +1143,189 @@ fun MainOpsShell(
             LocalWindowWidthDp provides windowWidthDp
         ) {
             Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
                 contentWindowInsets = WindowInsets.safeDrawing,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 topBar = {
-                    TopAppBar(
-                        title = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Surface(
-                                    color = Color.White.copy(alpha = 0.94f),
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Image(
-                                        painter = painterResource(id = R.drawable.logo_10k),
-                                        contentDescription = "10K Agri Ops logo",
-                                        contentScale = ContentScale.Fit,
-                                        modifier = Modifier
-                                            .padding(horizontal = 6.dp, vertical = 3.dp)
-                                            .height(24.dp)
-                                            .widthIn(max = 56.dp)
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f, fill = false)) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shadowElevation = 1.dp
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            TopAppBar(
+                                title = {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        Text(
-                                            text = "10K Agri Ops • All Plants",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        WorkspaceQuickSwitchDropdown(
-                                            signedInUid = signedInUid,
-                                            signedInEmail = userEmail,
-                                            activeWorkspaceOwnerId = currentUserId,
-                                            activeRole = userRole,
-                                            isWorkspaceOwner = viewModel.isWorkspaceOwner,
-                                            availableWorkspaces = availableWorkspaces,
-                                            pendingInvitesForMe = pendingInvitesForMe,
-                                            lastSharedWorkspaceId = lastSharedWorkspaceOwnerId,
-                                            compactTopBarMode = true,
-                                            triggerTag = "topbar_workspace_role_chip",
-                                            onSwitchWorkspace = onSwitchWorkspace,
-                                            onOpenTeamAccess = { navigateToTab(OpsTab.TEAM, "Top Bar Quick Switcher") }
-                                        )
-                                    }
-                                    Text(
-                                        text = if (isDesktopLayout) {
-                                            "10K Agri Ops • All Plants Desktop • $userEmail"
-                                        } else {
-                                            "${currentTab.label} • $userEmail"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        color = Color.White.copy(alpha = 0.85f)
-                                    )
-                                }
-                            }
-                        },
-                        colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = ForestEmerald,
-                            titleContentColor = Color.White,
-                            actionIconContentColor = Color.White
-                        ),
-                        actions = {
-                            IconButton(
-                                onClick = viewModel::undoLastAction,
-                                enabled = userRole.canWriteOperations && canUndo && !isUndoRedoInProgress,
-                                modifier = Modifier
-                                    .desktopPointerHand()
-                                    .testTag("undo_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Undo,
-                                    contentDescription = undoLabel?.let { "Undo $it (Ctrl+Z)" } ?: "Undo (Ctrl+Z)",
-                                    tint = if (userRole.canWriteOperations && canUndo && !isUndoRedoInProgress) Color.White else Color.White.copy(alpha = 0.38f)
-                                )
-                            }
-                            IconButton(
-                                onClick = viewModel::redoLastAction,
-                                enabled = userRole.canWriteOperations && canRedo && !isUndoRedoInProgress,
-                                modifier = Modifier
-                                    .desktopPointerHand()
-                                    .testTag("redo_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Redo,
-                                    contentDescription = redoLabel?.let { "Redo $it (Ctrl+Y)" } ?: "Redo (Ctrl+Y)",
-                                    tint = if (userRole.canWriteOperations && canRedo && !isUndoRedoInProgress) Color.White else Color.White.copy(alpha = 0.38f)
-                                )
-                            }
-                            if (showShortcutsAction) {
-                                IconButton(
-                                    onClick = { showShortcutsDialog = true },
-                                    modifier = Modifier
-                                        .desktopPointerHand()
-                                        .testTag("desktop_shortcuts_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Keyboard,
-                                        contentDescription = "PC Keyboard Shortcuts (F1)"
-                                    )
-                                }
-                            }
-                            IconButton(
-                                onClick = {
-                                    if (userRole.canResetWorkspace) {
-                                        showTopResetDialog = true
-                                        viewModel.recordUiBreadcrumb(
-                                            category = BreadcrumbCategory.SYSTEM,
-                                            action = "Opened Reset Options Dialog",
-                                            screenTab = currentTab.label
-                                        )
-                                    } else {
-                                        viewModel.resetMonitorParameters()
-                                        tabResetTicks[currentTab] = (tabResetTicks[currentTab] ?: 0) + 1
-                                        scope.launch {
-                                            snackbarHostState.showSnackbar("View filters cleared. Admin role is required for workspace data resets.")
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surfaceVariant,
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                            shape = RoundedCornerShape(8.dp)
+                                        ) {
+                                            Image(
+                                                painter = painterResource(id = R.drawable.logo_10k),
+                                                contentDescription = "10K Agri Ops logo",
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier
+                                                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                                                    .height(24.dp)
+                                                    .widthIn(max = 56.dp)
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f, fill = false)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = "10K Agri Ops • All Plants",
+                                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                WorkspaceQuickSwitchDropdown(
+                                                    signedInUid = signedInUid,
+                                                    signedInEmail = userEmail,
+                                                    activeWorkspaceOwnerId = currentUserId,
+                                                    activeRole = userRole,
+                                                    isWorkspaceOwner = viewModel.isWorkspaceOwner,
+                                                    availableWorkspaces = availableWorkspaces,
+                                                    pendingInvitesForMe = pendingInvitesForMe,
+                                                    lastSharedWorkspaceId = lastSharedWorkspaceOwnerId,
+                                                    compactTopBarMode = true,
+                                                    triggerTag = "topbar_workspace_role_chip",
+                                                    onSwitchWorkspace = onSwitchWorkspace,
+                                                    onOpenTeamAccess = { navigateToTab(OpsTab.TEAM, "Top Bar Quick Switcher") }
+                                                )
+                                            }
+                                            Text(
+                                                text = if (isDesktopLayout) {
+                                                    "10K Agri Ops • All Plants Desktop • $userEmail"
+                                                } else {
+                                                    "${currentTab.label} • $userEmail"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
                                         }
                                     }
                                 },
-                                modifier = Modifier
-                                    .desktopPointerHand()
-                                    .testTag("top_reset_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.RestartAlt,
-                                    contentDescription = "Reset workspace or filters"
-                                )
-                            }
-                            IconButton(
-                                onClick = { signOutUser(credentialManager, scope) },
-                                modifier = Modifier
-                                    .desktopPointerHand()
-                                    .testTag("sign_out_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Logout,
-                                    contentDescription = "Sign out"
-                                )
-                            }
+                                colors = TopAppBarDefaults.topAppBarColors(
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                    titleContentColor = MaterialTheme.colorScheme.onSurface,
+                                    actionIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
+                                actions = {
+                                    IconButton(
+                                        onClick = viewModel::undoLastAction,
+                                        enabled = userRole.canWriteOperations && canUndo && !isUndoRedoInProgress,
+                                        modifier = Modifier
+                                            .desktopPointerHand()
+                                            .testTag("undo_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.Undo,
+                                            contentDescription = undoLabel?.let { "Undo $it (Ctrl+Z)" } ?: "Undo (Ctrl+Z)",
+                                            tint = if (userRole.canWriteOperations && canUndo && !isUndoRedoInProgress) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                                            }
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = viewModel::redoLastAction,
+                                        enabled = userRole.canWriteOperations && canRedo && !isUndoRedoInProgress,
+                                        modifier = Modifier
+                                            .desktopPointerHand()
+                                            .testTag("redo_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.Redo,
+                                            contentDescription = redoLabel?.let { "Redo $it (Ctrl+Y)" } ?: "Redo (Ctrl+Y)",
+                                            tint = if (userRole.canWriteOperations && canRedo && !isUndoRedoInProgress) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                                            }
+                                        )
+                                    }
+                                    val isDarkNow = LocalIsDarkTheme.current
+                                    IconButton(
+                                        onClick = onToggleDarkMode,
+                                        modifier = Modifier
+                                            .desktopPointerHand()
+                                            .testTag("theme_mode_toggle_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isDarkNow) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                                            contentDescription = if (isDarkNow) "Switch to White Mode" else "Switch to Dark Mode",
+                                            tint = if (isDarkNow) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (showShortcutsAction) {
+                                        IconButton(
+                                            onClick = { showShortcutsDialog = true },
+                                            modifier = Modifier
+                                                .desktopPointerHand()
+                                                .testTag("desktop_shortcuts_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Keyboard,
+                                                contentDescription = "PC Keyboard Shortcuts (F1)",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            if (userRole.canResetWorkspace) {
+                                                showTopResetDialog = true
+                                                viewModel.recordUiBreadcrumb(
+                                                    category = BreadcrumbCategory.SYSTEM,
+                                                    action = "Opened Reset Options Dialog",
+                                                    screenTab = currentTab.label
+                                                )
+                                            } else {
+                                                viewModel.resetMonitorParameters()
+                                                tabResetTicks[currentTab] = (tabResetTicks[currentTab] ?: 0) + 1
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar("View filters cleared. Admin role is required for workspace data resets.")
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .desktopPointerHand()
+                                            .testTag("top_reset_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.RestartAlt,
+                                            contentDescription = "Reset workspace or filters",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { signOutUser(credentialManager, scope) },
+                                        modifier = Modifier
+                                            .desktopPointerHand()
+                                            .testTag("sign_out_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.Logout,
+                                            contentDescription = "Sign out",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         }
-                    )
+                    }
                 },
             bottomBar = {
                 if (!useRail && !useDesktopSidebar) {
@@ -1370,11 +1443,10 @@ fun MainOpsShell(
             ) {
                 if (useDesktopSidebar) {
                     Surface(
-                        modifier = Modifier
-                            .width(228.dp)
-                            .fillMaxHeight(),
                         color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 2.dp
+                        modifier = Modifier
+                            .width(244.dp)
+                            .fillMaxHeight()
                     ) {
                         Column(
                             modifier = Modifier
@@ -1386,10 +1458,11 @@ fun MainOpsShell(
                                 modifier = Modifier
                                     .weight(1f)
                                     .verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.surfaceVariant,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
@@ -1411,7 +1484,7 @@ fun MainOpsShell(
                                         )
                                     }
                                 }
-                                Spacer(modifier = Modifier.height(4.dp))
+                                Spacer(modifier = Modifier.height(2.dp))
                                 WorkspaceQuickSwitchDropdown(
                                     signedInUid = signedInUid,
                                     signedInEmail = userEmail,
@@ -1422,6 +1495,7 @@ fun MainOpsShell(
                                     pendingInvitesForMe = pendingInvitesForMe,
                                     lastSharedWorkspaceId = lastSharedWorkspaceOwnerId,
                                     compactTopBarMode = false,
+                                    onDarkSidebar = false,
                                     triggerTag = "sidebar_workspace_quick_switch",
                                     onSwitchWorkspace = onSwitchWorkspace,
                                     onOpenTeamAccess = { navigateToTab(OpsTab.TEAM, "Sidebar Quick Switcher") }
@@ -1429,24 +1503,22 @@ fun MainOpsShell(
                                 Spacer(modifier = Modifier.height(4.dp))
                                 OpsTab.entries.forEachIndexed { index, tab ->
                                     val selected = currentTab == tab
+                                    val showInvitePill = tab == OpsTab.TEAM && pendingInvitesForMe.isNotEmpty()
                                     Surface(
                                         onClick = { navigateToTab(tab, "Desktop Sidebar") },
-                                        color = if (selected) {
-                                            MaterialTheme.colorScheme.primaryContainer
-                                        } else {
-                                            Color.Transparent
-                                        },
-                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                                        border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)) else null,
+                                        shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .defaultMinSize(minHeight = 48.dp)
+                                            .defaultMinSize(minHeight = 46.dp)
                                             .desktopPointerHand()
                                             .testTag(tab.testTag)
                                     ) {
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                .padding(horizontal = 12.dp, vertical = 9.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
@@ -1458,46 +1530,52 @@ fun MainOpsShell(
                                                 Icon(
                                                     imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
                                                     contentDescription = tab.label,
-                                                    tint = if (selected) {
-                                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                                    } else {
-                                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                                    },
-                                                    modifier = Modifier.size(20.dp)
+                                                    tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(19.dp)
                                                 )
                                                 Text(
                                                     text = tab.label,
                                                     style = MaterialTheme.typography.labelLarge.copy(
-                                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
                                                     ),
-                                                    color = if (selected) {
-                                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                                    } else {
-                                                        MaterialTheme.colorScheme.onSurface
-                                                    },
+                                                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                             }
-                                            Text(
-                                                text = when {
-                                                    index == 9 -> "Alt+0"
-                                                    index < 9 -> "Alt+${index + 1}"
-                                                    tab == OpsTab.FINISHED_GOODS -> "FIN"
-                                                    tab == OpsTab.MACRO_INVENTORY -> "MAC"
-                                                    tab == OpsTab.MICRO_INVENTORY -> "MIC"
-                                                    tab == OpsTab.PRODUCTION_MONITOR -> "OUT"
-                                                    tab == OpsTab.REPROCESS -> "REP"
-                                                    tab == OpsTab.TEAM -> if (pendingInvitesForMe.isNotEmpty()) "${pendingInvitesForMe.size} NEW" else "TM"
-                                                    else -> "BOM"
-                                                },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (selected) {
-                                                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                            if (showInvitePill) {
+                                                Surface(
+                                                    color = GrainAmber,
+                                                    shape = RoundedCornerShape(999.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "${pendingInvitesForMe.size} NEW",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                        color = Color.White,
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                    )
                                                 }
-                                            )
+                                            } else {
+                                                Text(
+                                                    text = when {
+                                                        index == 9 -> "Alt+0"
+                                                        index < 9 -> "Alt+${index + 1}"
+                                                        tab == OpsTab.FINISHED_GOODS -> "FIN"
+                                                        tab == OpsTab.MACRO_INVENTORY -> "MAC"
+                                                        tab == OpsTab.MICRO_INVENTORY -> "MIC"
+                                                        tab == OpsTab.PRODUCTION_MONITOR -> "OUT"
+                                                        tab == OpsTab.REPROCESS -> "REP"
+                                                        tab == OpsTab.TEAM -> "TM"
+                                                        else -> "BOM"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (selected) {
+                                                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.80f)
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                                                    }
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1505,9 +1583,40 @@ fun MainOpsShell(
 
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                val sidebarIsDark = LocalIsDarkTheme.current
+                                OutlinedButton(
+                                    onClick = onToggleDarkMode,
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.surface,
+                                        contentColor = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .desktopPointerHand()
+                                        .testTag("sidebar_theme_toggle_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (sidebarIsDark) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                                        contentDescription = null,
+                                        tint = if (sidebarIsDark) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (sidebarIsDark) "White Mode" else "Dark Mode",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
                                 OutlinedButton(
                                     onClick = { showShortcutsDialog = true },
                                     shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.surface,
+                                        contentColor = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .desktopPointerHand()
@@ -1556,6 +1665,7 @@ fun MainOpsShell(
                             }
                         }
                     }
+                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
 
                 Box(

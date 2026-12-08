@@ -54,13 +54,16 @@ import com.example.domain.ProductionTargetBasis
 import com.example.domain.SectionOutputAttainment
 import com.example.ui.theme.DarkChartTrack
 import com.example.ui.theme.GrainAmberBright
+import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.OnStatusCriticalContainer
 import com.example.ui.theme.OnStatusHealthyContainer
+import com.example.ui.theme.OnStatusNeutralContainer
 import com.example.ui.theme.OnStatusWatchContainer
 import com.example.ui.theme.StatusCriticalContainer
 import com.example.ui.theme.StatusCriticalTextDark
 import com.example.ui.theme.StatusHealthyContainer
 import com.example.ui.theme.StatusHealthyTextDark
+import com.example.ui.theme.StatusNeutralContainer
 import com.example.ui.theme.StatusWatchContainer
 import com.example.ui.theme.StatusWatchTextDark
 import kotlin.math.max
@@ -79,6 +82,7 @@ fun DailyOutputVsTargetChartCard(
     val trackColor = DarkChartTrack
     val targetLineColor = GrainAmberBright
     val unscheduledBarColor = MaterialTheme.colorScheme.primary
+    val isDark = LocalIsDarkTheme.current
 
     Card(
         modifier = modifier
@@ -245,7 +249,7 @@ fun DailyOutputVsTargetChartCard(
                                         if (pt.actualOutputKg > 0.0) {
                                             val outTopY = yForKg(pt.actualOutputKg)
                                             val outH = (padTop + chartH) - outTopY
-                                            val barColor = statusColor(pt.status, unscheduledBarColor)
+                                            val barColor = statusColor(pt.status, unscheduledBarColor, isDark)
                                             drawRoundRect(
                                                 color = barColor,
                                                 topLeft = Offset(
@@ -519,6 +523,7 @@ fun DailyAttainmentTrendChartCard(
                         .fillMaxWidth()
                         .height(132.dp)
                 ) {
+                    val isDarkLine = LocalIsDarkTheme.current
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         if (size.width <= 0f || size.height <= 0f) return@Canvas
                         val padTop = 10.dp.toPx()
@@ -586,7 +591,7 @@ fun DailyAttainmentTrendChartCard(
                             val pt = targetPoints[idx]
                             val globalIdx = points.indexOfFirst { it.isoDate == pt.isoDate }
                             val isSel = globalIdx == selectedIndex
-                            val dotColor = statusColor(pt.status, primaryColor)
+                            val dotColor = statusColor(pt.status, primaryColor, isDarkLine)
                             if (isSel) {
                                 drawCircle(
                                     color = dotColor.copy(alpha = 0.25f),
@@ -788,20 +793,25 @@ private fun LegendChipDot(color: Color, label: String) {
     }
 }
 
-fun statusColor(status: DailyTargetStatus, defaultPrimary: Color): Color = when (status) {
-    DailyTargetStatus.ON_TARGET -> StatusHealthyTextDark
+fun statusColor(
+    status: DailyTargetStatus,
+    defaultPrimary: Color,
+    isDark: Boolean = false
+): Color = when (status) {
+    DailyTargetStatus.ON_TARGET -> if (isDark) Color(0xFF34D399) else Color(0xFF164E36)
     DailyTargetStatus.NEAR_TARGET -> GrainAmberBright
-    DailyTargetStatus.BELOW_TARGET -> StatusCriticalTextDark
+    DailyTargetStatus.BELOW_TARGET -> if (isDark) Color(0xFFF87171) else Color(0xFFB42318)
     DailyTargetStatus.UNSCHEDULED_OUTPUT -> defaultPrimary
-    DailyTargetStatus.NO_TARGET -> DarkChartTrack
+    DailyTargetStatus.NO_TARGET -> if (isDark) Color(0xFF26302C) else Color(0xFFEAECF0)
 }
 
+@Composable
 fun statusBadgeColors(status: DailyTargetStatus): Pair<Color, Color> = when (status) {
     DailyTargetStatus.ON_TARGET -> StatusHealthyContainer to OnStatusHealthyContainer
     DailyTargetStatus.NEAR_TARGET -> StatusWatchContainer to OnStatusWatchContainer
     DailyTargetStatus.BELOW_TARGET -> StatusCriticalContainer to OnStatusCriticalContainer
     DailyTargetStatus.UNSCHEDULED_OUTPUT -> StatusHealthyContainer to OnStatusHealthyContainer
-    DailyTargetStatus.NO_TARGET -> DarkChartTrack to Color.White
+    DailyTargetStatus.NO_TARGET -> StatusNeutralContainer to OnStatusNeutralContainer
 }
 
 private fun compactKgLabel(kg: Double): String = when {

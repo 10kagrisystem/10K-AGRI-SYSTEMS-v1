@@ -418,6 +418,9 @@ fun RecoveryTrendChartCard(
                             .fillMaxWidth()
                             .height(132.dp)
                     ) {
+                        val criticalDotColor = StatusCriticalTextDark
+                        val watchDotColor = StatusWatchTextDark
+                        val healthyDotColor = StatusHealthyTextDark
                         Canvas(modifier = Modifier.matchParentSize()) {
                             if (size.width <= 0f || size.height <= 0f) return@Canvas
                             val padTop = 12.dp.toPx()
@@ -484,9 +487,9 @@ fun RecoveryTrendChartCard(
                             coords.forEachIndexed { idx, center ->
                                 val pt = batchPoints[idx]
                                 val dotColor = when {
-                                    pt.recoveryPct < targetPct - 1.0 -> StatusCriticalTextDark
-                                    pt.recoveryPct < targetPct -> StatusWatchTextDark
-                                    else -> StatusHealthyTextDark
+                                    pt.recoveryPct < targetPct - 1.0 -> criticalDotColor
+                                    pt.recoveryPct < targetPct -> watchDotColor
+                                    else -> healthyDotColor
                                 }
                                 val isSel = idx == safeIdx
                                 if (isSel) {

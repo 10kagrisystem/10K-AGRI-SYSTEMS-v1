@@ -495,7 +495,7 @@ private fun DailyOutputBreakdownRowCard(
     defaultPrimary: Color,
     onClick: () -> Unit
 ) {
-    val barColor = statusColor(point.status, defaultPrimary)
+    val barColor = statusColor(point.status, defaultPrimary, com.example.ui.theme.LocalIsDarkTheme.current)
     val (badgeBg, badgeFg) = statusBadgeColors(point.status)
     val progressFrac = if (point.targetKg > 0.0) {
         (point.actualOutputKg / point.targetKg).toFloat().coerceIn(0f, 1f)

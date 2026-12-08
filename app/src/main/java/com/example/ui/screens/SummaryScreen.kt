@@ -133,6 +133,7 @@ import com.example.ui.theme.DarkChartTrack
 import com.example.ui.theme.ForestEmerald
 import com.example.ui.theme.GrainAmber
 import com.example.ui.theme.GrainAmberBright
+import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.MessengerBlue
 import com.example.ui.theme.OnStatusCriticalContainer
 import com.example.ui.theme.OnStatusHealthyContainer
@@ -651,10 +652,26 @@ fun SummaryScreen(
         item {
             val isCritical = criticalCount > 0 || criticalRawCount > 0 || heldDispatches.isNotEmpty() || activeOrderShortfallKg > 0.0 || fastActionReprocessItems.isNotEmpty()
             val isWatch = !isCritical && (watchCount > 0 || watchRawCount > 0 || flaggedLowBatches.isNotEmpty() || pendingReprocessItems.isNotEmpty())
+            val isDarkNow = LocalIsDarkTheme.current
             val (bannerBg, bannerFg, bannerBorder, statusTitle) = when {
-                isCritical -> QuadTuple(StatusCriticalContainer, OnStatusCriticalContainer, StatusCritical, "Needs Attention")
-                isWatch -> QuadTuple(StatusWatchContainer, OnStatusWatchContainer, GrainAmber, "Keep an Eye On")
-                else -> QuadTuple(StatusHealthyContainer, OnStatusHealthyContainer, StatusHealthyTextDark, "Everything Looks Good")
+                isCritical -> QuadTuple(
+                    if (isDarkNow) StatusCriticalContainer else Color(0xFFFEF1F0),
+                    OnStatusCriticalContainer,
+                    if (isDarkNow) Color(0xFF7F1D1D) else Color(0xFFF7C3BE),
+                    "Needs Attention"
+                )
+                isWatch -> QuadTuple(
+                    StatusWatchContainer,
+                    OnStatusWatchContainer,
+                    if (isDarkNow) Color(0xFF785315) else Color(0xFFF3D08A),
+                    "Keep an Eye On"
+                )
+                else -> QuadTuple(
+                    if (isDarkNow) StatusHealthyContainer else Color(0xFFECF7F1),
+                    OnStatusHealthyContainer,
+                    if (isDarkNow) Color(0xFF1E563B) else Color(0xFF9BD1B5),
+                    "Everything Looks Good"
+                )
             }
 
             val summaryLine = when {
@@ -1053,13 +1070,13 @@ fun SummaryScreen(
                             Box(
                                 modifier = Modifier
                                     .size(36.dp)
-                                    .background(SlateTealContainer, RoundedCornerShape(10.dp)),
+                                    .background(MaterialTheme.colorScheme.tertiaryContainer, RoundedCornerShape(10.dp)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Science,
                                     contentDescription = null,
-                                    tint = OnSlateTealContainer,
+                                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
