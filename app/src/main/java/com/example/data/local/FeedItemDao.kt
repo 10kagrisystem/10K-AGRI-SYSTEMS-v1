@@ -47,6 +47,9 @@ interface FeedItemDao {
     @Query("SELECT * FROM feed_inventory_levels WHERE item_name = :itemName LIMIT 1")
     suspend fun getItemByName(itemName: String): FeedInventoryLevelEntity?
 
+    @Query("SELECT * FROM feed_inventory_levels")
+    suspend fun getAllItemsOnce(): List<FeedInventoryLevelEntity>
+
     @Query("SELECT COUNT(*) FROM feed_inventory_levels")
     suspend fun getItemCount(): Int
 

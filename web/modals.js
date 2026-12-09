@@ -7,7 +7,9 @@ import {
   RETURN_REASONS,
   SCHEDULE_PRIORITIES,
   buildGmailWebComposeUrl,
+  buildGroupedScheduleSeedsFromOrders,
   buildMailtoUrl,
+  buildOrderBatchDispatchSeedRows,
   buildSkuImportCsvTemplate,
   buildSkuImportTemplateHeadersTsv,
   buildSkuImportTemplateTsv,
@@ -22,13 +24,13 @@ import {
   inferMovementTag,
   parseBulkSkuCsv,
   todayIsoDate
-} from "./operations.js?v=20261207a";
+} from "./operations.js?v=20261208a";
 import {
   canvasToBlob,
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261207a";
+} from "./snapshot.js?v=20261208a";
 
 export function escapeAttr(value) {
   return String(value ?? "")
@@ -3665,4 +3667,404 @@ export function openEmailShareModal({
     }
   );
 }
+
+export function openMultiOrderDispatchModal(state, selectedOrders = [], actions) {
+  const defaultBaseDr = `DR-${Date.now().toString().slice(-5)}`;
+  const seedRows = buildOrderBatchDispatchSeedRows({
+    selectedOrders,
+    skus: state.skus,
+    baseDr: defaultBaseDr
+  });
+  if (!seedRows.length) {
+    if (actions?.showToast) actions.showToast("Select at least one Open or Partially Dispatched order.");
+    return;
+  }
+
+  openModal(
+    `Batch Dispatch • ${seedRows.length} Selected Order${seedRows.length === 1 ? "" : "s"}`,
+    `
+      <form id="multi-order-dispatch-form" class="form-grid">
+        <div class="sku-bulk-toolbar">
+          <div>
+            <strong>Multi-Order Delivery Receipt Batch</strong>
+            <div class="orders-bulk-sub">Log one dispatch entry per checked order and auto-recalculate fulfillment.</div>
+          </div>
+          <span class="sku-res-meta" id="bulk-disp-summary">${seedRows.length} order(s)</span>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-field">
+            <label>Dispatch Date</label>
+            <input name="date" type="date" value="${escapeAttr(todayIsoDate())}" required />
+          </div>
+          <div class="form-field">
+            <label>Base DR Reference</label>
+            <input name="baseDr" value="${escapeAttr(defaultBaseDr)}" placeholder="e.g., DR-261208" required />
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-field">
+            <label>Driver Name</label>
+            <input name="driverName" placeholder="Optional driver name" />
+          </div>
+          <div class="form-field">
+            <label>Truck Plate / No.</label>
+            <input name="truckNumber" placeholder="e.g., ABC-1234" />
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-field">
+            <label>Helper Name</label>
+            <input name="helperName" placeholder="Optional helper" />
+          </div>
+          <div class="form-field">
+            <label>Shared Remarks</label>
+            <input name="remarks" placeholder="Optional shared trip notes" />
+          </div>
+        </div>
+
+        <div class="orders-bulk-table-wrap">
+          <table class="orders-bulk-table">
+            <thead>
+              <tr>
+                <th class="col-select">Use</th>
+                <th>Order &amp; Customer</th>
+                <th>Product</th>
+                <th>Remaining</th>
+                <th style="min-width:130px;">DR Ref *</th>
+                <th style="width:105px;">Bags *</th>
+                <th style="min-width:140px;">Source Plant</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${seedRows
+                .map(
+                  (row, idx) => `
+                  <tr data-bulk-disp-idx="${idx}">
+                    <td class="col-select">
+                      <input type="checkbox" class="order-select-chk" data-disp-include checked />
+                    </td>
+                    <td>
+                      <strong>${escapeAttr(row.orderCode)}</strong>
+                      <div class="orders-bulk-sub">${escapeAttr(row.customer)}</div>
+                    </td>
+                    <td>
+                      <strong>${escapeAttr(row.productName)}</strong>
+                      <div class="orders-bulk-sub">${Number(row.bagWeightKg).toFixed(1)} kg/bag</div>
+                    </td>
+                    <td>
+                      ${Math.round(row.remainingKg).toLocaleString()} kg
+                      <div class="orders-bulk-sub">Ordered ${row.orderedBags} b</div>
+                    </td>
+                    <td>
+                      <input type="text" data-disp-dr value="${escapeAttr(row.drReference)}" maxlength="80" required />
+                    </td>
+                    <td>
+                      <input type="number" min="1" step="1" data-disp-bags value="${escapeAttr(row.bagsDispatched)}" required />
+                    </td>
+                    <td>
+                      <select data-disp-plant>
+                        <option value="">Unspecified</option>
+                        ${PLANT_SECTIONS.map(
+                          (sec) => `<option value="${escapeAttr(sec)}" ${sec === row.sourcePlant ? "selected" : ""}>${escapeAttr(sec)}</option>`
+                        ).join("")}
+                      </select>
+                    </td>
+                  </tr>`
+                )
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+
+        <div style="display:flex; justify-content:flex-end; gap:8px;">
+          <button type="button" id="bulk-disp-cancel-btn" class="btn btn-sm">Cancel</button>
+          <button type="submit" id="bulk-disp-submit-btn" class="btn btn-primary">Record ${seedRows.length} Dispatch(es)</button>
+        </div>
+      </form>
+    `,
+    (root) => {
+      root.querySelector(".modal")?.classList.add("modal-wide");
+      const form = root.querySelector("#multi-order-dispatch-form");
+      const summaryEl = root.querySelector("#bulk-disp-summary");
+      const submitBtn = root.querySelector("#bulk-disp-submit-btn");
+      const rowEls = Array.from(root.querySelectorAll("[data-bulk-disp-idx]"));
+
+      rowEls.forEach((tr) => {
+        const drInp = tr.querySelector("[data-disp-dr]");
+        drInp.dataset.manual = "false";
+        drInp.oninput = () => {
+          drInp.dataset.manual = "true";
+        };
+      });
+
+      const refreshSummary = () => {
+        let count = 0;
+        let totalBags = 0;
+        let totalKg = 0;
+        rowEls.forEach((tr, idx) => {
+          const inc = tr.querySelector("[data-disp-include]").checked;
+          const bagsInp = tr.querySelector("[data-disp-bags]");
+          const drInp = tr.querySelector("[data-disp-dr]");
+          bagsInp.disabled = !inc;
+          drInp.disabled = !inc;
+          tr.querySelector("[data-disp-plant]").disabled = !inc;
+          if (!inc) return;
+          const bags = Math.max(0, Math.round(Number(bagsInp.value || 0)));
+          const bagWt = seedRows[idx].bagWeightKg;
+          count += 1;
+          totalBags += bags;
+          totalKg += bags * bagWt;
+        });
+        summaryEl.textContent = `${count} order(s) • ${totalBags.toLocaleString()} bags • ${Math.round(totalKg).toLocaleString()} kg`;
+        submitBtn.disabled = count === 0;
+        submitBtn.textContent = count > 0 ? `Record ${count} Dispatch${count === 1 ? "" : "es"}` : "Select at least 1 order";
+      };
+
+      form.baseDr.oninput = () => {
+        const cleanBase = String(form.baseDr.value || "").trim();
+        rowEls.forEach((tr, idx) => {
+          const drInp = tr.querySelector("[data-disp-dr]");
+          if (drInp.dataset.manual === "true") return;
+          drInp.value = cleanBase
+            ? (rowEls.length === 1 ? cleanBase : `${cleanBase}-${idx + 1}`).slice(0, 80)
+            : "";
+        });
+      };
+
+      rowEls.forEach((tr) => {
+        tr.querySelector("[data-disp-include]").onchange = refreshSummary;
+        tr.querySelector("[data-disp-bags]").oninput = refreshSummary;
+      });
+      refreshSummary();
+
+      root.querySelector("#bulk-disp-cancel-btn").onclick = closeModal;
+
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        const items = [];
+        for (let i = 0; i < rowEls.length; i += 1) {
+          const tr = rowEls[i];
+          if (!tr.querySelector("[data-disp-include]").checked) continue;
+          const seed = seedRows[i];
+          const drReference = String(tr.querySelector("[data-disp-dr]").value || "").trim();
+          const bagsDispatched = Math.max(1, Math.round(Number(tr.querySelector("[data-disp-bags]").value || 1)));
+          const sourcePlant = tr.querySelector("[data-disp-plant]").value;
+          if (!drReference) {
+            if (actions?.showToast) actions.showToast(`DR Reference is required for ${seed.orderCode}.`);
+            return;
+          }
+          items.push({
+            linkedOrderId: seed.orderId,
+            orderCode: seed.orderCode,
+            customer: seed.customer,
+            productName: seed.productName,
+            bagWeightKg: seed.bagWeightKg,
+            bagsDispatched,
+            drReference,
+            sourcePlant
+          });
+        }
+        if (!items.length) return;
+        await actions.saveBulkOrderDispatches(
+          {
+            date: form.date.value,
+            driverName: form.driverName.value,
+            truckNumber: form.truckNumber.value,
+            helperName: form.helperName.value,
+            remarks: form.remarks.value
+          },
+          items
+        );
+      };
+    }
+  );
+}
+
+export function openMultiOrderScheduleModal(state, selectedOrders = [], actions) {
+  const summaries = computeSkuSummaries({
+    skus: state.skus,
+    orders: state.orders,
+    batches: state.batches,
+    dispatches: state.dispatches,
+    reprocessItems: state.reprocessItems,
+    lookbackDays: state.simLookbackDays || 14
+  });
+  const grouped = buildGroupedScheduleSeedsFromOrders({
+    selectedOrders,
+    skus: state.skus,
+    summaries
+  });
+  if (!grouped.items.length) {
+    if (actions?.showToast) actions.showToast("Select at least one Open or Partially Dispatched order.");
+    return;
+  }
+
+  const activeOrderCount = selectedOrders.filter(
+    (o) => o.status === "Open" || o.status === "Partially Dispatched"
+  ).length;
+
+  openModal(
+    `Queue Milling Runs • ${grouped.items.length} SKU Run${grouped.items.length === 1 ? "" : "s"}`,
+    `
+      <form id="multi-order-schedule-form" class="form-grid">
+        <div class="sku-bulk-toolbar">
+          <div>
+            <strong>Grouped Milling Queue (${activeOrderCount} Order${activeOrderCount === 1 ? "" : "s"} → ${grouped.items.length} Run${grouped.items.length === 1 ? "" : "s"})</strong>
+            <div class="orders-bulk-sub">Orders sharing the same SKU are combined, factoring in current available finished goods stock.</div>
+          </div>
+          <span class="sku-res-meta" id="bulk-sched-summary">${grouped.items.length} run(s)</span>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-field">
+            <label>Scheduled Date</label>
+            <input name="scheduledDate" type="date" value="${escapeAttr(todayIsoDate())}" required />
+          </div>
+          <div class="form-field">
+            <label>Batch Priority</label>
+            <select name="priority">
+              ${SCHEDULE_PRIORITIES.map(
+                (p) => `<option value="${escapeAttr(p)}" ${p === grouped.priority ? "selected" : ""}>${escapeAttr(p)}</option>`
+              ).join("")}
+            </select>
+          </div>
+        </div>
+
+        <div class="orders-bulk-table-wrap">
+          <table class="orders-bulk-table">
+            <thead>
+              <tr>
+                <th class="col-select">Use</th>
+                <th style="min-width:140px;">Plant Section</th>
+                <th>Feed Product</th>
+                <th>Linked Orders &amp; Customers</th>
+                <th>Demand / Stock</th>
+                <th style="width:105px;">Target Bags *</th>
+                <th style="min-width:155px;">Line Remarks *</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${grouped.items
+                .map(
+                  (item, idx) => `
+                  <tr data-bulk-sched-idx="${idx}">
+                    <td class="col-select">
+                      <input type="checkbox" class="order-select-chk" data-sched-include checked />
+                    </td>
+                    <td>
+                      <select data-sched-section>
+                        ${PLANT_SECTIONS.map(
+                          (sec) => `<option value="${escapeAttr(sec)}" ${sec === item.section ? "selected" : ""}>${escapeAttr(sec)}</option>`
+                        ).join("")}
+                      </select>
+                    </td>
+                    <td>
+                      <strong>${escapeAttr(item.productName)}</strong>
+                      <div class="orders-bulk-sub">${Number(item.bagWeightKg).toFixed(1)} kg/bag</div>
+                    </td>
+                    <td>
+                      <div>${escapeAttr(item.linkedOrderCodes.join(", "))}</div>
+                      <div class="orders-bulk-sub">${escapeAttr(item.customers.join(", ") || "Customer")}</div>
+                    </td>
+                    <td>
+                      <div>Need: ${Math.round(item.totalRemainingKg).toLocaleString()} kg</div>
+                      <div class="orders-bulk-sub">Stock: ${Math.round(item.availableStockKg).toLocaleString()} kg${item.shortfallKg > 0 ? ` • Short ${Math.round(item.shortfallKg).toLocaleString()} kg` : ""}</div>
+                    </td>
+                    <td>
+                      <input type="number" min="1" step="1" data-sched-bags value="${escapeAttr(item.targetBags)}" required />
+                    </td>
+                    <td>
+                      <input type="text" data-sched-remarks value="${escapeAttr(item.lineRemarks)}" list="bulk-sched-remarks-dl" maxlength="120" required />
+                    </td>
+                  </tr>`
+                )
+                .join("")}
+            </tbody>
+          </table>
+          <datalist id="bulk-sched-remarks-dl">${LINE_REMARKS_OPTIONS.map((r) => `<option value="${escapeAttr(r)}"></option>`).join("")}</datalist>
+        </div>
+
+        <div style="display:flex; justify-content:flex-end; gap:8px;">
+          <button type="button" id="bulk-sched-cancel-btn" class="btn btn-sm">Cancel</button>
+          <button type="submit" id="bulk-sched-submit-btn" class="btn btn-primary">Queue ${grouped.items.length} Milling Run(s)</button>
+        </div>
+      </form>
+    `,
+    (root) => {
+      root.querySelector(".modal")?.classList.add("modal-wide");
+      const form = root.querySelector("#multi-order-schedule-form");
+      const summaryEl = root.querySelector("#bulk-sched-summary");
+      const submitBtn = root.querySelector("#bulk-sched-submit-btn");
+      const rowEls = Array.from(root.querySelectorAll("[data-bulk-sched-idx]"));
+
+      const refreshSummary = () => {
+        let count = 0;
+        let totalBags = 0;
+        let totalKg = 0;
+        rowEls.forEach((tr, idx) => {
+          const inc = tr.querySelector("[data-sched-include]").checked;
+          const bagsInp = tr.querySelector("[data-sched-bags]");
+          const remInp = tr.querySelector("[data-sched-remarks]");
+          const secSel = tr.querySelector("[data-sched-section]");
+          bagsInp.disabled = !inc;
+          remInp.disabled = !inc;
+          secSel.disabled = !inc;
+          if (!inc) return;
+          const bags = Math.max(0, Math.round(Number(bagsInp.value || 0)));
+          const bagWt = grouped.items[idx].bagWeightKg;
+          count += 1;
+          totalBags += bags;
+          totalKg += bags * bagWt;
+        });
+        summaryEl.textContent = `${count} run(s) • ${totalBags.toLocaleString()} bags • ${Math.round(totalKg).toLocaleString()} kg`;
+        submitBtn.disabled = count === 0;
+        submitBtn.textContent = count > 0 ? `Queue ${count} Milling Run${count === 1 ? "" : "s"}` : "Select at least 1 run";
+      };
+
+      rowEls.forEach((tr) => {
+        tr.querySelector("[data-sched-include]").onchange = refreshSummary;
+        tr.querySelector("[data-sched-bags]").oninput = refreshSummary;
+      });
+      refreshSummary();
+
+      root.querySelector("#bulk-sched-cancel-btn").onclick = closeModal;
+
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        const runs = [];
+        for (let i = 0; i < rowEls.length; i += 1) {
+          const tr = rowEls[i];
+          if (!tr.querySelector("[data-sched-include]").checked) continue;
+          const seed = grouped.items[i];
+          const section = tr.querySelector("[data-sched-section]").value;
+          const targetBags = Math.max(1, Math.round(Number(tr.querySelector("[data-sched-bags]").value || 1)));
+          const lineRemarks = String(tr.querySelector("[data-sched-remarks]").value || "").trim() || LINE_REMARKS_OPTIONS[0];
+          runs.push({
+            section,
+            productName: seed.productName,
+            targetBags,
+            bagWeightKg: seed.bagWeightKg,
+            lineRemarks,
+            linkedOrderId: seed.linkedOrderId,
+            linkedOrderCode: seed.linkedOrderCode,
+            linkedOrderIds: seed.linkedOrderIds,
+            linkedOrderCodes: seed.linkedOrderCodes
+          });
+        }
+        if (!runs.length) return;
+        await actions.saveBulkOrderSchedules(
+          {
+            scheduledDate: form.scheduledDate.value,
+            priority: form.priority.value
+          },
+          runs
+        );
+      };
+    }
+  );
+}
+
 

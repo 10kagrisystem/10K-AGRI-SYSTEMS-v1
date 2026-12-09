@@ -30,12 +30,14 @@ import {
   buildDetailedEmailReportText,
   buildDispatchCreatePayload,
   buildGmailWebComposeUrl,
+  buildGroupedScheduleSeedsFromOrders,
   buildInviteDocId,
   buildInviteEmailPayload,
   buildInviteRoleUpdatePayload,
   buildMailtoUrl,
   buildMemberRoleUpdatePayload,
   buildMessengerSummaryText,
+  buildOrderBatchDispatchSeedRows,
   buildOrderCreatePayload,
   buildOrderUpdatePayload,
   buildPlantReport,
@@ -83,6 +85,7 @@ import {
   parseSpreadsheetXmlTable,
   resolvePlantSectionInput,
   resolveWorkspaceSelection,
+  summarizeSelectedOrders,
   wrapTextLines
 } from "../operations.js";
 
@@ -1199,4 +1202,187 @@ test("buildUnifiedBomMaterialList merges existing, newly added, catalog, BOM his
   assert.equal(multiTermMatches[0].name, "Imported Fishmeal 65%");
   assert.equal(filterUnifiedBomMaterials(unified, "").length, unified.length);
 });
+
+test("summarizeSelectedOrders aggregates counts, remaining bags/kg, and statuses", () => {
+  const orders = [
+    {
+      id: "ord_1",
+      orderCode: "PO-101",
+      customer: "Allan De Guzman",
+      productName: "BARAKO 2000",
+      orderedBags: 100,
+      bagWeightKg: 50,
+      totalWeightKg: 5000,
+      dispatchedWeightKg: 0,
+      status: "Open"
+    },
+    {
+      id: "ord_2",
+      orderCode: "PO-102",
+      customer: "allan de guzman",
+      productName: "SUPREMO STARTER",
+      orderedBags: 40,
+      bagWeightKg: 25,
+      totalWeightKg: 1000,
+      dispatchedWeightKg: 250,
+      status: "Partially Dispatched"
+    },
+    {
+      id: "ord_3",
+      orderCode: "PO-103",
+      customer: "Bulacan Agro",
+      productName: "BARAKO 2000",
+      orderedBags: 20,
+      bagWeightKg: 50,
+      totalWeightKg: 1000,
+      dispatchedWeightKg: 0,
+      status: "Cancelled"
+    }
+  ];
+
+  const sum = summarizeSelectedOrders(orders, new Set(["ord_1", "ord_2", "ord_3"]));
+  assert.equal(sum.totalCount, 3);
+  assert.equal(sum.activeCount, 2);
+  assert.equal(sum.cancelledCount, 1);
+  assert.equal(sum.fulfilledCount, 0);
+  assert.equal(sum.customerCount, 2);
+  assert.equal(sum.productRunCount, 2);
+  assert.equal(sum.totalRemainingKg, 5750);
+  assert.equal(sum.totalRemainingBags, 130);
+});
+
+test("buildGroupedScheduleSeedsFromOrders combines matching products and computes shortfall bags", () => {
+  const skus = [
+    {
+      productName: "BARAKO 2000",
+      section: "PANDACAQUI",
+      standardBagWeightKg: 50,
+      openingStockKg: 1000,
+      defaultRemarks: "PELLET MILL 1"
+    },
+    {
+      productName: "BALANOK CORN",
+      section: "SAN ROQUE",
+      standardBagWeightKg: 50,
+      openingStockKg: 5000,
+      defaultRemarks: "BAGGER LINE"
+    }
+  ];
+  const selectedOrders = [
+    {
+      id: "o1",
+      orderCode: "PO-1",
+      customer: "Farm A",
+      productName: "BARAKO 2000",
+      orderedBags: 60,
+      bagWeightKg: 50,
+      totalWeightKg: 3000,
+      dispatchedWeightKg: 0,
+      status: "Open"
+    },
+    {
+      id: "o2",
+      orderCode: "PO-2",
+      customer: "Farm B",
+      productName: "barako 2000",
+      orderedBags: 40,
+      bagWeightKg: 50,
+      totalWeightKg: 2000,
+      dispatchedWeightKg: 500,
+      status: "Partially Dispatched"
+    },
+    {
+      id: "o3",
+      orderCode: "PO-3",
+      customer: "Farm C",
+      productName: "BALANOK CORN",
+      orderedBags: 20,
+      bagWeightKg: 50,
+      totalWeightKg: 1000,
+      dispatchedWeightKg: 0,
+      status: "Open"
+    },
+    {
+      id: "o4",
+      orderCode: "PO-4",
+      customer: "Farm D",
+      productName: "BALANOK CORN",
+      orderedBags: 10,
+      bagWeightKg: 50,
+      totalWeightKg: 500,
+      dispatchedWeightKg: 0,
+      status: "Cancelled"
+    }
+  ];
+
+  const grouped = buildGroupedScheduleSeedsFromOrders({ selectedOrders, skus });
+  assert.equal(grouped.items.length, 2);
+  assert.equal(grouped.priority, "Urgent");
+
+  const barako = grouped.items.find((it) => it.productName === "BARAKO 2000");
+  assert.ok(barako);
+  assert.equal(barako.section, "PANDACAQUI");
+  assert.equal(barako.totalRemainingKg, 4500);
+  assert.equal(barako.shortfallKg, 3500);
+  assert.equal(barako.targetBags, 70);
+  assert.equal(barako.lineRemarks, "PELLET MILL 1");
+  assert.deepEqual(barako.linkedOrderIds, ["o1", "o2"]);
+  assert.deepEqual(barako.linkedOrderCodes, ["PO-1", "PO-2"]);
+
+  const corn = grouped.items.find((it) => it.productName === "BALANOK CORN");
+  assert.ok(corn);
+  assert.equal(corn.shortfallKg, 0);
+  assert.equal(corn.targetBags, 20);
+  assert.deepEqual(corn.linkedOrderIds, ["o3"]);
+});
+
+test("buildOrderBatchDispatchSeedRows filters active orders and numbers DR refs", () => {
+  const skus = [{ productName: "BARAKO 2000", section: "PANDACAQUI", standardBagWeightKg: 50 }];
+  const rows = buildOrderBatchDispatchSeedRows({
+    selectedOrders: [
+      {
+        id: "o1",
+        orderCode: "PO-10",
+        customer: "Allan De Guzman",
+        productName: "BARAKO 2000",
+        orderedBags: 100,
+        bagWeightKg: 50,
+        totalWeightKg: 5000,
+        dispatchedWeightKg: 1500,
+        status: "Partially Dispatched"
+      },
+      {
+        id: "o2",
+        orderCode: "PO-11",
+        customer: "Done Cust",
+        productName: "BARAKO 2000",
+        orderedBags: 10,
+        bagWeightKg: 50,
+        totalWeightKg: 500,
+        dispatchedWeightKg: 500,
+        status: "Fulfilled"
+      }
+    ],
+    skus,
+    baseDr: "DR-9901"
+  });
+
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].orderId, "o1");
+  assert.equal(rows[0].bagsDispatched, 70);
+  assert.equal(rows[0].sourcePlant, "PANDACAQUI");
+  assert.equal(rows[0].drReference, "DR-9901");
+
+  const twoRows = buildOrderBatchDispatchSeedRows({
+    selectedOrders: [
+      { id: "a", orderCode: "PO-A", customer: "A", productName: "BARAKO 2000", orderedBags: 10, bagWeightKg: 50, totalWeightKg: 500, dispatchedWeightKg: 0, status: "Open" },
+      { id: "b", orderCode: "PO-B", customer: "B", productName: "BARAKO 2000", orderedBags: 20, bagWeightKg: 50, totalWeightKg: 1000, dispatchedWeightKg: 0, status: "Open" }
+    ],
+    skus,
+    baseDr: "DR-9901"
+  });
+  assert.equal(twoRows[0].drReference, "DR-9901-1");
+  assert.equal(twoRows[1].drReference, "DR-9901-2");
+});
+
 

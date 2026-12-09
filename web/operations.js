@@ -3938,3 +3938,188 @@ export function computeHeaderSyncStatus({
   };
 }
 
+export function summarizeSelectedOrders(orders = [], selectedIds = new Set()) {
+  const idSet = selectedIds instanceof Set ? selectedIds : new Set(Array.isArray(selectedIds) ? selectedIds : []);
+  const selectedOrders = (Array.isArray(orders) ? orders : []).filter((o) => o && idSet.has(o.id));
+  const activeOrders = selectedOrders.filter(
+    (o) => o.status === "Open" || o.status === "Partially Dispatched"
+  );
+  const cancelledOrders = selectedOrders.filter((o) => o.status === "Cancelled");
+  const fulfilledOrders = selectedOrders.filter((o) => o.status === "Fulfilled");
+
+  const customerSet = new Set();
+  const activeProductSet = new Set();
+  let totalOrderedBags = 0;
+  let totalOrderedKg = 0;
+  let totalDispatchedKg = 0;
+  let totalRemainingBags = 0;
+  let totalRemainingKg = 0;
+
+  for (const o of selectedOrders) {
+    const custKey = String(o.customer || "").trim().toLowerCase();
+    if (custKey) customerSet.add(custKey);
+    const bags = Math.max(0, Number(o.orderedBags || 0));
+    const bagWt = Math.max(0.1, Number(o.bagWeightKg || 25));
+    const totalKg = Math.max(0, Number(o.totalWeightKg || bags * bagWt));
+    const dispKg = Math.max(0, Number(o.dispatchedWeightKg || 0));
+    totalOrderedBags += bags;
+    totalOrderedKg += totalKg;
+    totalDispatchedKg += dispKg;
+
+    if (o.status === "Open" || o.status === "Partially Dispatched") {
+      const prodKey = String(o.productName || "").trim().toLowerCase();
+      if (prodKey) activeProductSet.add(prodKey);
+      const remKg = Math.max(0, totalKg - dispKg);
+      totalRemainingKg += remKg;
+      if (remKg > 0.01) {
+        totalRemainingBags += Math.max(1, Math.ceil(remKg / bagWt));
+      }
+    }
+  }
+
+  return {
+    selectedOrders,
+    activeOrders,
+    cancelledOrders,
+    fulfilledOrders,
+    totalCount: selectedOrders.length,
+    activeCount: activeOrders.length,
+    cancelledCount: cancelledOrders.length,
+    fulfilledCount: fulfilledOrders.length,
+    customerCount: customerSet.size,
+    productRunCount: activeProductSet.size,
+    totalOrderedBags,
+    totalOrderedKg: Number(totalOrderedKg.toFixed(2)),
+    totalDispatchedKg: Number(totalDispatchedKg.toFixed(2)),
+    totalRemainingBags,
+    totalRemainingKg: Number(totalRemainingKg.toFixed(2))
+  };
+}
+
+export function buildGroupedScheduleSeedsFromOrders({ selectedOrders = [], skus = [], summaries = null } = {}) {
+  const activeOrders = (Array.isArray(selectedOrders) ? selectedOrders : []).filter(
+    (o) => o && (o.status === "Open" || o.status === "Partially Dispatched")
+  );
+  if (!activeOrders.length) {
+    return { priority: "Order-Driven", items: [] };
+  }
+
+  const skuList = Array.isArray(skus) ? skus : [];
+  const skuByLower = new Map();
+  for (const s of skuList) {
+    const key = String(s?.productName || "").trim().toLowerCase();
+    if (key) skuByLower.set(key, s);
+  }
+
+  const summaryList = Array.isArray(summaries)
+    ? summaries
+    : computeSkuSummaries({ skus: skuList, orders: activeOrders });
+  const summaryByLower = new Map();
+  for (const sum of summaryList) {
+    const key = String(sum?.productName || "").trim().toLowerCase();
+    if (key) summaryByLower.set(key, sum);
+  }
+
+  const grouped = new Map();
+  for (const o of activeOrders) {
+    const rawName = String(o.productName || "").trim();
+    const key = rawName.toLowerCase();
+    if (!key) continue;
+    if (!grouped.has(key)) grouped.set(key, []);
+    grouped.get(key).push(o);
+  }
+
+  const items = [];
+  for (const [key, group] of grouped.entries()) {
+    const sku = skuByLower.get(key);
+    const summary = summaryByLower.get(key);
+    const productName = sku?.productName || String(group[0]?.productName || "").trim();
+    const bagWeightKg = Math.max(0.1, Number(sku?.standardBagWeightKg || group[0]?.bagWeightKg || 25));
+
+    const totalRemainingKg = group.reduce((sum, o) => {
+      const totalKg = Math.max(0, Number(o.totalWeightKg || Number(o.orderedBags || 0) * Number(o.bagWeightKg || bagWeightKg)));
+      const dispKg = Math.max(0, Number(o.dispatchedWeightKg || 0));
+      return sum + Math.max(0, totalKg - dispKg);
+    }, 0);
+
+    const availableStockKg = Math.max(0, Number(summary?.availableStockKg ?? sku?.openingStockKg ?? 0));
+    const shortfallKg = Math.max(0, Number((totalRemainingKg - availableStockKg).toFixed(2)));
+    const targetKg = shortfallKg > 0 ? shortfallKg : Math.max(bagWeightKg, totalRemainingKg);
+    const targetBags = Math.max(1, Math.ceil(targetKg / bagWeightKg));
+
+    const section = PLANT_SECTIONS.includes(sku?.section)
+      ? sku.section
+      : PLANT_SECTIONS.includes(group[0]?.section)
+      ? group[0].section
+      : PLANT_SECTIONS[0];
+    const lineRemarks = String(sku?.defaultRemarks || LINE_REMARKS_OPTIONS[0]).trim() || LINE_REMARKS_OPTIONS[0];
+    const hasPriorityOrder = group.some((o) => Boolean(o.priority || o.rushOrder));
+    const itemPriority = hasPriorityOrder || shortfallKg > 0 ? "Urgent" : "Order-Driven";
+
+    const linkedOrderIds = group.map((o) => String(o.id || "").trim()).filter(Boolean).slice(0, 100);
+    const linkedOrderCodes = group.map((o) => String(o.orderCode || "").trim()).filter(Boolean).slice(0, 100);
+    const customers = [...new Set(group.map((o) => String(o.customer || "").trim()).filter(Boolean))];
+
+    items.push({
+      section,
+      productName,
+      targetBags,
+      bagWeightKg,
+      lineRemarks,
+      priority: itemPriority,
+      linkedOrderId: linkedOrderIds[0] || "",
+      linkedOrderCode: linkedOrderCodes[0] || "",
+      linkedOrderIds,
+      linkedOrderCodes,
+      customers,
+      availableStockKg: Number(availableStockKg.toFixed(2)),
+      totalRemainingKg: Number(totalRemainingKg.toFixed(2)),
+      shortfallKg
+    });
+  }
+
+  const priority = items.some((it) => it.priority === "Urgent") ? "Urgent" : "Order-Driven";
+  return { priority, items };
+}
+
+export function buildOrderBatchDispatchSeedRows({ selectedOrders = [], skus = [], baseDr = "" } = {}) {
+  const activeOrders = (Array.isArray(selectedOrders) ? selectedOrders : []).filter(
+    (o) => o && (o.status === "Open" || o.status === "Partially Dispatched")
+  );
+  const skuByLower = new Map();
+  for (const s of Array.isArray(skus) ? skus : []) {
+    const key = String(s?.productName || "").trim().toLowerCase();
+    if (key) skuByLower.set(key, s);
+  }
+  const cleanBase = String(baseDr || "").trim();
+  return activeOrders.map((ord, idx) => {
+    const sku = skuByLower.get(String(ord.productName || "").trim().toLowerCase());
+    const bagWeightKg = Math.max(0.1, Number(ord.bagWeightKg || sku?.standardBagWeightKg || 25));
+    const totalKg = Math.max(0, Number(ord.totalWeightKg || Number(ord.orderedBags || 0) * bagWeightKg));
+    const dispKg = Math.max(0, Number(ord.dispatchedWeightKg || 0));
+    const remainingKg = Math.max(0, Number((totalKg - dispKg).toFixed(2)));
+    const bagsDispatched = Math.max(1, Math.ceil((remainingKg > 0 ? remainingKg : bagWeightKg) / bagWeightKg));
+    const sourcePlant = PLANT_SECTIONS.includes(ord.section)
+      ? ord.section
+      : PLANT_SECTIONS.includes(sku?.section)
+      ? sku.section
+      : "";
+    const drReference = cleanBase
+      ? (activeOrders.length === 1 ? cleanBase : `${cleanBase}-${idx + 1}`).slice(0, 80)
+      : "";
+    return {
+      orderId: String(ord.id || ""),
+      orderCode: String(ord.orderCode || ""),
+      customer: String(ord.customer || ""),
+      productName: String(ord.productName || ""),
+      orderedBags: Math.max(1, Math.round(Number(ord.orderedBags || bagsDispatched))),
+      bagWeightKg,
+      remainingKg,
+      bagsDispatched,
+      sourcePlant,
+      drReference
+    };
+  });
+}
+
+

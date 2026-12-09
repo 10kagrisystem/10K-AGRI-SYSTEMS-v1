@@ -105,13 +105,14 @@ import {
   resolveRole,
   resolveWorkspaceSelection,
   resolvedDispatchStatus,
+  summarizeSelectedOrders,
   todayIsoDate
-} from "./operations.js?v=20261207a";
+} from "./operations.js?v=20261208a";
 import {
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261207a";
+} from "./snapshot.js?v=20261208a";
 import {
   escapeHtml,
   formatNum,
@@ -131,7 +132,7 @@ import {
   renderScheduleTab,
   renderSummaryTab,
   renderTeamTab
-} from "./views.js?v=20261207a";
+} from "./views.js?v=20261208a";
 import {
   closeModal,
   openAdjustRawModal,
@@ -147,6 +148,8 @@ import {
   openImportSkuCsvModal,
   openInviteMemberModal,
   openMessengerShareModal,
+  openMultiOrderDispatchModal,
+  openMultiOrderScheduleModal,
   openMultiSkuModal,
   openOrderModal,
   openRawMaterialModal,
@@ -156,7 +159,7 @@ import {
   openSelectiveResetModal,
   openSkuModal,
   openSkuTemplateModal
-} from "./modals.js?v=20261207a";
+} from "./modals.js?v=20261208a";
 
 const firebaseApp = initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(firebaseApp);
@@ -231,6 +234,7 @@ const state = {
   simBufferPct: null,
   settingsHydrated: false,
   orderStatusFilter: "ALL",
+  selectedOrderIds: new Set(),
   dispatchStatusFilter: "ALL",
   scheduleStatusFilter: "ALL",
   recoverySubTab: "batches",
@@ -1181,6 +1185,7 @@ function subscribeWorkspace(ownerId, { persistChoice = false } = {}) {
   state.settingsHydrated = false;
   state.plantSettings = null;
   state.hydratedCollections = new Set();
+  state.selectedOrderIds = new Set();
   state.savedDailyLogs = [];
   state.localDailyLogs = readLocalDailyLogs(ownerId);
   state.workspaceSync.membershipError = "";
@@ -1230,6 +1235,10 @@ function subscribeWorkspace(ownerId, { persistChoice = false } = {}) {
   }, true);
   attach("orders", (list) => {
     state.orders = list.sort((a, b) => (b.orderDate || "").localeCompare(a.orderDate || ""));
+    if (state.selectedOrderIds.size > 0) {
+      const validIds = new Set(list.map((o) => o.id));
+      state.selectedOrderIds = new Set([...state.selectedOrderIds].filter((id) => validIds.has(id)));
+    }
   }, true);
   attach("dispatches", (list) => {
     state.dispatches = list.sort((a, b) => (b.date || "").localeCompare(a.date || ""));
@@ -2510,6 +2519,108 @@ const modalActions = {
     }
   },
 
+  async saveBulkOrderDispatches(sharedHeader, items = []) {
+    const ownerId = state.activeWorkspaceOwnerId;
+    if (!ownerId || !items.length) return;
+    try {
+      const ops = [];
+      const simulatedDispatches = [...state.dispatches];
+      const affectedOrderIds = new Set();
+      let totalBags = 0;
+
+      for (const item of items) {
+        const dispatchId = makeDocId("disp");
+        const payload = buildDispatchCreatePayload(
+          ownerId,
+          {
+            date: sharedHeader.date,
+            drReference: item.drReference,
+            productName: item.productName,
+            customer: item.customer,
+            bagsDispatched: item.bagsDispatched,
+            bagWeightKg: item.bagWeightKg,
+            linkedOrderId: item.linkedOrderId,
+            sourcePlant: item.sourcePlant,
+            driverName: sharedHeader.driverName,
+            truckNumber: sharedHeader.truckNumber,
+            helperName: sharedHeader.helperName,
+            remarks: sharedHeader.remarks,
+            isHeld: false,
+            returnConfirmed: false
+          },
+          serverTimestamp()
+        );
+        ops.push({ type: "set", ref: doc(db, "users", ownerId, "dispatches", dispatchId), data: payload });
+        simulatedDispatches.push({ ...payload, id: dispatchId });
+        totalBags += payload.bagsDispatched;
+        if (item.linkedOrderId) affectedOrderIds.add(item.linkedOrderId);
+      }
+
+      for (const oid of affectedOrderIds) {
+        applyRecalcOrderOps(ops, ownerId, oid, simulatedDispatches);
+      }
+
+      await commitOperationsInChunks(ops);
+      state.selectedOrderIds = new Set();
+      closeModal();
+      render();
+      showToast(`Logged ${items.length} dispatch(es) (${totalBags.toLocaleString()} bags).`);
+      logBreadcrumb({
+        category: "Dispatch",
+        action: "Batch Dispatched Orders",
+        details: `${items.length} order(s) • ${totalBags} bags`,
+        severity: "Success"
+      });
+    } catch (err) {
+      showToast(err?.message || "Failed to save bulk dispatches.");
+    }
+  },
+
+  async saveBulkOrderSchedules(sharedHeader, runs = []) {
+    const ownerId = state.activeWorkspaceOwnerId;
+    if (!ownerId || !runs.length) return;
+    try {
+      const ops = [];
+      let totalBags = 0;
+      for (const run of runs) {
+        const id = makeDocId("sch");
+        const payload = buildScheduleCreatePayload(
+          ownerId,
+          {
+            scheduledDate: sharedHeader.scheduledDate,
+            priority: sharedHeader.priority,
+            status: "Scheduled",
+            section: run.section,
+            productName: run.productName,
+            targetBags: run.targetBags,
+            bagWeightKg: run.bagWeightKg,
+            lineRemarks: run.lineRemarks,
+            linkedOrderId: run.linkedOrderId,
+            linkedOrderCode: run.linkedOrderCode,
+            linkedOrderIds: run.linkedOrderIds,
+            linkedOrderCodes: run.linkedOrderCodes
+          },
+          serverTimestamp()
+        );
+        ops.push({ type: "set", ref: doc(db, "users", ownerId, "schedules", id), data: payload });
+        totalBags += payload.targetBags;
+      }
+      await commitOperationsInChunks(ops);
+      state.selectedOrderIds = new Set();
+      closeModal();
+      render();
+      showToast(`Queued ${runs.length} milling run(s) (${totalBags.toLocaleString()} bags).`);
+      logBreadcrumb({
+        category: "Schedule",
+        action: "Batch Scheduled Orders",
+        details: `${runs.length} SKU run(s) • ${totalBags} bags`,
+        severity: "Success"
+      });
+    } catch (err) {
+      showToast(err?.message || "Failed to queue grouped schedules.");
+    }
+  },
+
   async completeScheduleRun(schedule, input) {
     const ownerId = state.activeWorkspaceOwnerId;
     try {
@@ -3519,6 +3630,250 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
   viewRoot.querySelectorAll("[data-order-filter]").forEach((btn) => {
     btn.onclick = () => { state.orderStatusFilter = btn.dataset.orderFilter; render(); };
   });
+
+  const getFilteredOrders = () => {
+    const q = state.searchText.toLowerCase();
+    const secFilter = state.sectionFilter || "ALL";
+    const prodSecMap = new Map();
+    for (const s of state.skus) {
+      const k = String(s.productName || "").trim().toLowerCase();
+      if (k && s.section) prodSecMap.set(k, s.section);
+    }
+    return state.orders.filter((o) => {
+      const matchesSearch =
+        !q ||
+        (o.orderCode || "").toLowerCase().includes(q) ||
+        (o.customer || "").toLowerCase().includes(q) ||
+        (o.productName || "").toLowerCase().includes(q);
+      const f = state.orderStatusFilter;
+      const matchesFilter =
+        f === "ALL" ||
+        (f === "PRIORITY" ? Boolean(o.priority || o.rushOrder) : o.status === f);
+      const resolvedSec = String(o.section || prodSecMap.get(String(o.productName || "").trim().toLowerCase()) || "").trim();
+      const matchesPlant = !secFilter || secFilter === "ALL" || resolvedSec === secFilter;
+      return matchesSearch && matchesFilter && matchesPlant;
+    });
+  };
+
+  const selectAllChk = document.getElementById("orders-select-all");
+  if (selectAllChk) {
+    const visibleRows = getFilteredOrders();
+    const visibleSelectedCount = visibleRows.filter((o) => state.selectedOrderIds.has(o.id)).length;
+    selectAllChk.indeterminate = visibleSelectedCount > 0 && visibleSelectedCount < visibleRows.length;
+    selectAllChk.onchange = () => {
+      const next = new Set(state.selectedOrderIds);
+      if (selectAllChk.checked) {
+        visibleRows.forEach((o) => next.add(o.id));
+      } else {
+        visibleRows.forEach((o) => next.delete(o.id));
+      }
+      state.selectedOrderIds = next;
+      render();
+    };
+  }
+
+  viewRoot.querySelectorAll("[data-select-order]").forEach((chk) => {
+    chk.onchange = () => {
+      const oid = chk.dataset.selectOrder;
+      const next = new Set(state.selectedOrderIds);
+      if (chk.checked) next.add(oid);
+      else next.delete(oid);
+      state.selectedOrderIds = next;
+      render();
+    };
+  });
+
+  const selectVisibleBtn = document.getElementById("orders-select-visible-btn");
+  if (selectVisibleBtn) {
+    selectVisibleBtn.onclick = () => {
+      const next = new Set(state.selectedOrderIds);
+      getFilteredOrders().forEach((o) => next.add(o.id));
+      state.selectedOrderIds = next;
+      render();
+    };
+  }
+
+  const selectOpenBtn = document.getElementById("orders-select-open-btn");
+  if (selectOpenBtn) {
+    selectOpenBtn.onclick = () => {
+      const next = new Set(state.selectedOrderIds);
+      getFilteredOrders()
+        .filter((o) => o.status === "Open" || o.status === "Partially Dispatched")
+        .forEach((o) => next.add(o.id));
+      state.selectedOrderIds = next;
+      render();
+    };
+  }
+
+  const clearSelectionBtn = document.getElementById("orders-clear-selection-btn");
+  if (clearSelectionBtn) {
+    clearSelectionBtn.onclick = () => {
+      state.selectedOrderIds = new Set();
+      render();
+    };
+  }
+
+  const bulkDispatchBtn = document.getElementById("orders-bulk-dispatch-btn");
+  if (bulkDispatchBtn) {
+    bulkDispatchBtn.onclick = () => {
+      const { activeOrders } = summarizeSelectedOrders(state.orders, state.selectedOrderIds);
+      openMultiOrderDispatchModal(state, activeOrders, modalActions);
+    };
+  }
+
+  const bulkScheduleBtn = document.getElementById("orders-bulk-schedule-btn");
+  if (bulkScheduleBtn) {
+    bulkScheduleBtn.onclick = () => {
+      const { activeOrders } = summarizeSelectedOrders(state.orders, state.selectedOrderIds);
+      openMultiOrderScheduleModal(state, activeOrders, modalActions);
+    };
+  }
+
+  const bulkPriorityBtn = document.getElementById("orders-bulk-priority-btn");
+  if (bulkPriorityBtn) {
+    bulkPriorityBtn.onclick = () => {
+      const { activeOrders } = summarizeSelectedOrders(state.orders, state.selectedOrderIds);
+      if (!activeOrders.length) return;
+      openConfirmModal({
+        title: `Mark ${activeOrders.length} Order(s) as Priority?`,
+        message: `Mark ${activeOrders.map((o) => o.orderCode).slice(0, 6).join(", ")}${activeOrders.length > 6 ? ` (+${activeOrders.length - 6} more)` : ""} as Priority?`,
+        confirmLabel: "Mark Priority",
+        onConfirm: async () => {
+          try {
+            const ops = activeOrders.map((o) => ({
+              type: "update",
+              ref: doc(db, "users", ownerId, "orders", o.id),
+              data: buildOrderUpdatePayload({ ...o, priority: true }, o.dispatchedWeightKg, serverTimestamp())
+            }));
+            await commitOperationsInChunks(ops);
+            state.selectedOrderIds = new Set();
+            render();
+            showToast(`Marked ${activeOrders.length} order(s) as Priority.`);
+            logBreadcrumb({ category: "Orders", action: "Bulk Marked Priority", details: `${activeOrders.length} order(s)`, severity: "Success" });
+          } catch (err) {
+            showToast(err?.message || "Failed to update selected orders.");
+          }
+        }
+      });
+    };
+  }
+
+  const bulkCancelBtn = document.getElementById("orders-bulk-cancel-btn");
+  if (bulkCancelBtn) {
+    bulkCancelBtn.onclick = () => {
+      const { activeOrders } = summarizeSelectedOrders(state.orders, state.selectedOrderIds);
+      if (!activeOrders.length) return;
+      openConfirmModal({
+        title: `Cancel ${activeOrders.length} Selected Order(s)?`,
+        message: `Mark ${activeOrders.map((o) => o.orderCode).slice(0, 6).join(", ")}${activeOrders.length > 6 ? ` (+${activeOrders.length - 6} more)` : ""} as Cancelled? You can restore them later.`,
+        confirmLabel: "Cancel Orders",
+        danger: true,
+        onConfirm: async () => {
+          try {
+            const ops = activeOrders.map((o) => ({
+              type: "update",
+              ref: doc(db, "users", ownerId, "orders", o.id),
+              data: buildOrderUpdatePayload({ ...o, status: "Cancelled" }, o.dispatchedWeightKg, serverTimestamp())
+            }));
+            await commitOperationsInChunks(ops);
+            state.selectedOrderIds = new Set();
+            render();
+            showToast(`Cancelled ${activeOrders.length} order(s).`);
+            logBreadcrumb({ category: "Orders", action: "Bulk Cancelled Orders", details: `${activeOrders.length} order(s)`, severity: "Warning" });
+          } catch (err) {
+            showToast(err?.message || "Failed to cancel selected orders.");
+          }
+        }
+      });
+    };
+  }
+
+  const bulkRestoreBtn = document.getElementById("orders-bulk-restore-btn");
+  if (bulkRestoreBtn) {
+    bulkRestoreBtn.onclick = () => {
+      const { cancelledOrders } = summarizeSelectedOrders(state.orders, state.selectedOrderIds);
+      if (!cancelledOrders.length) return;
+      openConfirmModal({
+        title: `Restore ${cancelledOrders.length} Cancelled Order(s)?`,
+        message: `Restore ${cancelledOrders.map((o) => o.orderCode).slice(0, 6).join(", ")}${cancelledOrders.length > 6 ? ` (+${cancelledOrders.length - 6} more)` : ""} back to Open / Partial?`,
+        confirmLabel: "Restore Orders",
+        onConfirm: async () => {
+          try {
+            const ops = cancelledOrders.map((o) => {
+              const disp = Number(o.dispatchedWeightKg || 0);
+              const restoredStatus = disp > 0 ? "Partially Dispatched" : "Open";
+              return {
+                type: "recreate",
+                ref: doc(db, "users", ownerId, "orders", o.id),
+                data: buildOrderCreatePayload(ownerId, { ...o, status: restoredStatus }, serverTimestamp())
+              };
+            });
+            await commitOperationsInChunks(ops);
+            state.selectedOrderIds = new Set();
+            render();
+            showToast(`Restored ${cancelledOrders.length} order(s).`);
+            logBreadcrumb({ category: "Orders", action: "Bulk Restored Orders", details: `${cancelledOrders.length} order(s)`, severity: "Success" });
+          } catch (err) {
+            showToast(err?.message || "Failed to restore selected orders.");
+          }
+        }
+      });
+    };
+  }
+
+  const bulkDeleteBtn = document.getElementById("orders-bulk-delete-btn");
+  if (bulkDeleteBtn) {
+    bulkDeleteBtn.onclick = () => {
+      const { selectedOrders } = summarizeSelectedOrders(state.orders, state.selectedOrderIds);
+      if (!selectedOrders.length) return;
+      openConfirmModal({
+        title: `Delete ${selectedOrders.length} Selected Order(s)?`,
+        message: `Permanently delete ${selectedOrders.map((o) => o.orderCode).slice(0, 6).join(", ")}${selectedOrders.length > 6 ? ` (+${selectedOrders.length - 6} more)` : ""}?`,
+        confirmLabel: "Delete Selected",
+        danger: true,
+        onConfirm: async () => {
+          try {
+            const ops = selectedOrders.map((o) => ({
+              type: "delete",
+              ref: doc(db, "users", ownerId, "orders", o.id)
+            }));
+            await commitOperationsInChunks(ops);
+            state.selectedOrderIds = new Set();
+            render();
+            showToast(`Deleted ${selectedOrders.length} order(s).`);
+            logBreadcrumb({ category: "Orders", action: "Bulk Deleted Orders", details: `${selectedOrders.length} order(s)`, severity: "Warning" });
+          } catch (err) {
+            showToast(err?.message || "Failed to delete selected orders.");
+          }
+        }
+      });
+    };
+  }
+
+  const exportSelectedBtn = document.getElementById("orders-export-selected-btn");
+  if (exportSelectedBtn) {
+    exportSelectedBtn.onclick = () => {
+      const { selectedOrders } = summarizeSelectedOrders(state.orders, state.selectedOrderIds);
+      if (!selectedOrders.length) return;
+      downloadCsv(
+        `feedmill_selected_orders_${todayIsoDate()}.csv`,
+        ["Order Code", "Customer", "Product", "Ordered Bags", "Total Kg", "Dispatched Kg", "Due Date", "Status", "Priority", "Rush"],
+        selectedOrders.map((o) => [
+          o.orderCode,
+          o.customer,
+          o.productName,
+          o.orderedBags,
+          o.totalWeightKg,
+          o.dispatchedWeightKg,
+          o.dueDate,
+          o.status,
+          o.priority ? "Yes" : "No",
+          o.rushOrder ? "Yes" : "No"
+        ])
+      );
+      showToast(`Exported ${selectedOrders.length} selected order(s).`);
+    };
+  }
 
   viewRoot.querySelectorAll("[data-dispatch-order]").forEach((btn) => {
     btn.onclick = () => {

@@ -72,6 +72,8 @@ private class InMemoryFeedItemDao : FeedItemDao {
     override suspend fun getItemByName(itemName: String): FeedInventoryLevelEntity? =
         items.value.firstOrNull { it.itemName == itemName }
 
+    override suspend fun getAllItemsOnce(): List<FeedInventoryLevelEntity> = items.value
+
     override suspend fun getItemCount(): Int = items.value.size
 
     override suspend fun insertItem(item: FeedInventoryLevelEntity): Long {

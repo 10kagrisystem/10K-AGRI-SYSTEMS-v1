@@ -153,6 +153,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.view.WindowCompat
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -284,6 +285,7 @@ class MainActivity : ComponentActivity() {
             val incomingInvitePrefill by incomingInvitePrefillTrigger.collectAsStateWithLifecycle()
             val isDarkMode by TabPreferencesStore.observeDarkModeEnabled(this)
                 .collectAsStateWithLifecycle(initialValue = false)
+            var appliedDarkSystemBars by remember { mutableStateOf(false) }
             val themeScope = rememberCoroutineScope()
             val toggleDarkMode: () -> Unit = {
                 val targetDark = !isDarkMode
@@ -293,18 +295,12 @@ class MainActivity : ComponentActivity() {
             }
 
             LaunchedEffect(isDarkMode) {
-                enableEdgeToEdge(
-                    statusBarStyle = if (isDarkMode) {
-                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
-                    } else {
-                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
-                    },
-                    navigationBarStyle = if (isDarkMode) {
-                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
-                    } else {
-                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
-                    }
-                )
+                if (isDarkMode != appliedDarkSystemBars) {
+                    appliedDarkSystemBars = isDarkMode
+                    val controller = WindowCompat.getInsetsController(window, window.decorView)
+                    controller.isAppearanceLightStatusBars = !isDarkMode
+                    controller.isAppearanceLightNavigationBars = !isDarkMode
+                }
             }
 
             FeedMillTheme(darkTheme = isDarkMode) {

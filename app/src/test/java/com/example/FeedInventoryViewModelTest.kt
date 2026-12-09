@@ -62,6 +62,8 @@ private class FakeFeedItemDao : FeedItemDao {
     override suspend fun getItemByName(itemName: String): FeedInventoryLevelEntity? =
         rows.value.firstOrNull { it.itemName == itemName }
 
+    override suspend fun getAllItemsOnce(): List<FeedInventoryLevelEntity> = rows.value
+
     override suspend fun getItemCount(): Int = rows.value.size
 
     override suspend fun insertItem(item: FeedInventoryLevelEntity): Long {
@@ -141,7 +143,7 @@ class FeedInventoryViewModelTest {
     fun setup() {
         Dispatchers.setMain(testDispatcher)
         repository = FeedInventoryRepository(FakeFeedItemDao())
-        viewModel = FeedInventoryViewModel(repository)
+        viewModel = FeedInventoryViewModel(repository, testDispatcher)
     }
 
     @After

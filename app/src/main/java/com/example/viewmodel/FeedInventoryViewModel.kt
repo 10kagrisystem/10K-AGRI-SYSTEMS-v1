@@ -11,11 +11,14 @@ import com.example.data.local.FeedInventoryLevelEntity
 import com.example.data.local.FeedInventoryRepository
 import com.example.data.local.FeedMeasurementUnit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -69,7 +72,8 @@ private data class FeedInventoryMutationState(
 )
 
 class FeedInventoryViewModel(
-    private val repository: FeedInventoryRepository
+    private val repository: FeedInventoryRepository,
+    private val computationDispatcher: CoroutineDispatcher = Dispatchers.Default
 ) : ViewModel() {
 
     private val filterState = MutableStateFlow(FeedInventoryFilterState())
@@ -150,7 +154,7 @@ class FeedInventoryViewModel(
             errorMessage = mutation.errorMessage,
             statusMessage = mutation.statusMessage
         )
-    }.catch { error ->
+    }.flowOn(computationDispatcher).catch { error ->
         if (error is CancellationException) throw error
         Log.e(INVENTORY_VM_TAG, "Failed to observe Room feed inventory levels", error)
         emit(

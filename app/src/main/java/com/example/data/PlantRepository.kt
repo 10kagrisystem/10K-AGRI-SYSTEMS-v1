@@ -50,11 +50,14 @@ import com.example.domain.findMatchingInviteByCodeOrLink
 import com.example.domain.normalizePlantSectionTarget
 import com.example.domain.parseInviteQueryParams
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.UUID
@@ -110,6 +113,7 @@ class PlantRepository(
             .map { snap ->
                 snap.toObjects(SkuEntity::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             }
+            .flowOn(Dispatchers.Default)
 
     fun observeDispatches(userId: String): Flow<List<DispatchRecord>> =
         userDoc(userId).collection("dispatches")
@@ -118,6 +122,7 @@ class PlantRepository(
                 snap.toObjects(DispatchRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     .sortedByDescending { it.date }
             }
+            .flowOn(Dispatchers.Default)
 
     fun observeOrders(userId: String): Flow<List<CustomerOrder>> =
         userDoc(userId).collection("orders")
@@ -126,6 +131,7 @@ class PlantRepository(
                 snap.toObjects(CustomerOrder::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     .sortedBy { it.dueDate }
             }
+            .flowOn(Dispatchers.Default)
 
     fun observeBatches(userId: String): Flow<List<ProductionBatch>> =
         userDoc(userId).collection("production_batches")
@@ -134,6 +140,7 @@ class PlantRepository(
                 snap.toObjects(ProductionBatch::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     .sortedByDescending { it.date }
             }
+            .flowOn(Dispatchers.Default)
 
     fun observeSchedules(userId: String): Flow<List<ScheduleRun>> =
         userDoc(userId).collection("schedules")
@@ -142,6 +149,7 @@ class PlantRepository(
                 snap.toObjects(ScheduleRun::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     .sortedBy { it.scheduledDate }
             }
+            .flowOn(Dispatchers.Default)
 
     fun observeCustomers(userId: String): Flow<List<CustomerEntity>> =
         userDoc(userId).collection("customers")
@@ -150,6 +158,7 @@ class PlantRepository(
                 snap.toObjects(CustomerEntity::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     .sortedBy { it.name.lowercase() }
             }
+            .flowOn(Dispatchers.Default)
 
     fun observeRawMaterials(userId: String): Flow<List<RawMaterialEntity>> =
         userDoc(userId).collection("raw_materials")
@@ -158,6 +167,7 @@ class PlantRepository(
                 snap.toObjects(RawMaterialEntity::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     .sortedBy { it.name.lowercase() }
             }
+            .flowOn(Dispatchers.Default)
 
     fun observeBoms(userId: String): Flow<List<FeedBomEntity>> =
         userDoc(userId).collection("boms")
@@ -166,6 +176,7 @@ class PlantRepository(
                 snap.toObjects(FeedBomEntity::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     .sortedBy { it.productName.lowercase() }
             }
+            .flowOn(Dispatchers.Default)
 
     fun observeReprocessItems(userId: String): Flow<List<ReprocessItem>> =
         userDoc(userId).collection("reprocess_items")
@@ -178,6 +189,7 @@ class PlantRepository(
                             .thenByDescending { it.returnedDate }
                     )
             }
+            .flowOn(Dispatchers.Default)
 
     fun observeSettings(userId: String): Flow<PlantSettings?> =
         userDoc(userId).collection("settings").document("plant_state")
@@ -187,6 +199,7 @@ class PlantRepository(
                     snap.toObject(PlantSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 } else null
             }
+            .flowOn(Dispatchers.Default)
 
     fun observeBreadcrumbs(userId: String): Flow<List<BreadcrumbEntry>> =
         userDoc(userId).collection("breadcrumbs")
@@ -198,6 +211,7 @@ class PlantRepository(
                             .thenByDescending { it.createdAt?.seconds ?: 0L }
                     )
             }
+            .flowOn(Dispatchers.Default)
 
     fun observeDailyLogs(userId: String): Flow<List<DailyLogRecord>> =
         userDoc(userId).collection("daily_logs")
@@ -206,15 +220,16 @@ class PlantRepository(
                 snap.toObjects(DailyLogRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     .sortedByDescending { it.date }
             }
+            .flowOn(Dispatchers.Default)
 
-    suspend fun ensureSeededOctober2026(userId: String): Result<Unit> {
+    suspend fun ensureSeededOctober2026(userId: String): Result<Unit> = withContext(Dispatchers.IO) {
         val path = "users/$userId/settings/plant_state"
-        return try {
+        try {
             val callerUid = requireSignedInUid()
             val uid = requireUid(userId)
             // Only the workspace owner initializes/seeds their own plant baseline.
             if (callerUid != uid) {
-                return Result.success(Unit)
+                return@withContext Result.success(Unit)
             }
             val stateDoc = userDoc(uid).collection("settings").document("plant_state").get().await()
             if (stateDoc.exists() && stateDoc.getBoolean("seededOctober2026") == true) {
@@ -227,7 +242,7 @@ class PlantRepository(
                     ensureCustomersSeeded(uid)
                     ensureRawMaterialsSeeded(uid)
                     ensureBomsSeeded(uid)
-                    return Result.success(Unit)
+                    return@withContext Result.success(Unit)
                 }
                 clearAllUserCollections(uid)
             }

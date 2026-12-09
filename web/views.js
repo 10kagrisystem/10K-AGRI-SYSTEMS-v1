@@ -22,8 +22,9 @@ import {
   normalizePlantSectionTarget,
   resolvedDispatchStatus,
   resolveRole,
+  summarizeSelectedOrders,
   todayIsoDate
-} from "./operations.js?v=20261207a";
+} from "./operations.js?v=20261208a";
 
 function buildProductSectionMap(skus = []) {
   const map = new Map();
@@ -504,6 +505,14 @@ export function renderOrdersTab(state, activeRole) {
     return matchesSearch && matchesFilter && matchesPlant;
   });
 
+  const selectedIds = state.selectedOrderIds instanceof Set ? state.selectedOrderIds : new Set();
+  const visibleSelectedCount = rows.filter((o) => selectedIds.has(o.id)).length;
+  const allVisibleSelected = rows.length > 0 && visibleSelectedCount === rows.length;
+  const openVisibleRows = rows.filter((o) => o.status === "Open" || o.status === "Partially Dispatched");
+  const summary = summarizeSelectedOrders(state.orders, selectedIds);
+  const hasSelection = summary.totalCount > 0;
+  const hiddenSelectedCount = Math.max(0, summary.totalCount - visibleSelectedCount);
+
   return `
     ${renderActivePlantFilterBanner(secFilter)}
     <div class="card" style="display:grid; gap:12px;">
@@ -532,16 +541,104 @@ export function renderOrdersTab(state, activeRole) {
           .join("")}
       </div>
 
+      <div class="orders-selection-bar no-print ${hasSelection ? "has-selection" : ""}">
+        <div class="orders-selection-summary">
+          ${
+            hasSelection
+              ? `<strong>${summary.totalCount} order${summary.totalCount === 1 ? "" : "s"} selected</strong>
+                 <span class="orders-selection-meta">
+                   ${summary.customerCount} customer${summary.customerCount === 1 ? "" : "s"} •
+                   ${
+                     summary.activeCount > 0
+                       ? `${formatNum(summary.totalRemainingBags, 0)} b (${formatNum(summary.totalRemainingKg, 0)} kg left)`
+                       : `${formatNum(summary.totalOrderedBags, 0)} b (${formatNum(summary.totalOrderedKg, 0)} kg total)`
+                   }${hiddenSelectedCount > 0 ? ` • ${hiddenSelectedCount} outside current filter` : ""}
+                 </span>`
+              : `<span class="orders-selection-meta">Select multiple orders for batch dispatch, grouped milling schedules, or bulk status updates:</span>`
+          }
+          ${
+            openVisibleRows.length > 0
+              ? `<button type="button" id="orders-select-open-btn" class="btn btn-sm">Select Open (${openVisibleRows.length})</button>`
+              : ""
+          }
+          ${
+            rows.length > 0 && !allVisibleSelected
+              ? `<button type="button" id="orders-select-visible-btn" class="btn btn-sm">Select Visible (${rows.length})</button>`
+              : ""
+          }
+          ${
+            hasSelection
+              ? `<button type="button" id="orders-clear-selection-btn" class="btn btn-sm">Clear Selection</button>`
+              : ""
+          }
+        </div>
+        ${
+          hasSelection
+            ? `<div class="orders-selection-actions">
+                ${
+                  activeRole.canWriteOperations && summary.activeCount > 0
+                    ? `<button type="button" id="orders-bulk-dispatch-btn" class="btn btn-primary btn-sm">Dispatch Selected (${summary.activeCount})</button>
+                       <button type="button" id="orders-bulk-schedule-btn" class="btn btn-sm">Schedule Selected (${summary.productRunCount || 1} SKU${summary.productRunCount === 1 ? "" : "s"})</button>
+                       <button type="button" id="orders-bulk-priority-btn" class="btn btn-sm">Mark Priority</button>
+                       <button type="button" id="orders-bulk-cancel-btn" class="btn btn-sm">Cancel Selected</button>`
+                    : ""
+                }
+                ${
+                  activeRole.canWriteOperations && summary.cancelledCount > 0
+                    ? `<button type="button" id="orders-bulk-restore-btn" class="btn btn-primary btn-sm">Restore (${summary.cancelledCount})</button>`
+                    : ""
+                }
+                <button type="button" id="orders-export-selected-btn" class="btn btn-sm">Export Selected CSV</button>
+                ${
+                  activeRole.canWriteOperations
+                    ? `<button type="button" id="orders-bulk-delete-btn" class="btn btn-danger btn-sm">Delete (${summary.totalCount})</button>`
+                    : ""
+                }
+              </div>`
+            : ""
+        }
+      </div>
+
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Order</th><th>Customer</th><th>Product</th><th>Dispatched / Total</th><th>Due Date</th><th>Status</th><th>Actions</th></tr></thead>
+          <thead>
+            <tr>
+              <th class="col-select no-print">
+                <input
+                  id="orders-select-all"
+                  type="checkbox"
+                  class="order-select-chk"
+                  aria-label="Select all visible orders"
+                  ${allVisibleSelected ? "checked" : ""}
+                  ${rows.length ? "" : "disabled"}
+                />
+              </th>
+              <th>Order</th>
+              <th>Customer</th>
+              <th>Product</th>
+              <th>Dispatched / Total</th>
+              <th>Due Date</th>
+              <th>Status</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
           <tbody>
             ${
               rows.length
                 ? rows
                     .map((o) => {
                       const canEdit = activeRole.canWriteOperations && (o.status === "Open" || o.status === "Partially Dispatched");
-                      return `<tr>
+                      const isSelected = selectedIds.has(o.id);
+                      return `<tr class="${isSelected ? "tr-selected" : ""}">
+                        <td class="col-select no-print">
+                          <input
+                            type="checkbox"
+                            class="order-select-chk"
+                            data-select-order="${escapeHtml(o.id)}"
+                            aria-label="Select order ${escapeHtml(o.orderCode)}"
+                            ${isSelected ? "checked" : ""}
+                          />
+                        </td>
                         <td><strong>${escapeHtml(o.orderCode)}</strong>${o.rushOrder ? ' <span class="pill pill-critical">RUSH</span>' : o.priority ? ' <span class="pill pill-warn">PRIORITY</span>' : ""}</td>
                         <td>${escapeHtml(o.customer)}</td>
                         <td>${escapeHtml(o.productName)} (${o.orderedBags} b)</td>
@@ -567,7 +664,7 @@ export function renderOrdersTab(state, activeRole) {
                       </tr>`;
                     })
                     .join("")
-                : `<tr><td colspan="7" class="empty-state">No orders found.</td></tr>`
+                : `<tr><td colspan="8" class="empty-state">No orders found.</td></tr>`
             }
           </tbody>
         </table>

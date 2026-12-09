@@ -81,6 +81,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -153,6 +154,8 @@ import com.example.viewmodel.OpsUiState
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.max
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private enum class SummaryViewTab(val label: String) {
     OVERVIEW("Overview"),
@@ -265,78 +268,114 @@ fun SummaryScreen(
     val resolvedExportSections = remember(selectedExportSections) {
         selectedExportSections.resolveIncludedSections()
     }
-    val dailyReportPreview = remember(state, selectedDate, sectionFilter, resolvedExportSections) {
-        buildReport(selectedDate, selectedDate, sectionFilter, resolvedExportSections)
+    val dailyReportPreview by produceState<PlantReportData?>(
+        initialValue = null,
+        state,
+        selectedDate,
+        sectionFilter,
+        resolvedExportSections
+    ) {
+        value = withContext(Dispatchers.Default) {
+            buildReport(selectedDate, selectedDate, sectionFilter, resolvedExportSections)
+        }
     }
 
     // Inventory Metrics
-    val totalAvailKg = filteredSummaries.sumOf { max(0.0, it.availableStockKg) }
-    val totalAvailBags = filteredSummaries.sumOf { max(0.0, it.availableBags) }
-    val healthyCount = filteredSummaries.count { it.status == StockHealthStatus.HEALTHY }
-    val watchCount = filteredSummaries.count { it.status == StockHealthStatus.LOW_WATCH }
-    val criticalCount = filteredSummaries.count { it.status == StockHealthStatus.CRITICAL }
-    val needingProdCount = filteredSummaries.count { it.netProductionNeededKg > 0.0 }
-    val totalSuggestedBags = filteredSummaries.sumOf { it.suggestedBags }
+    val totalAvailKg = remember(filteredSummaries) { filteredSummaries.sumOf { max(0.0, it.availableStockKg) } }
+    val totalAvailBags = remember(filteredSummaries) { filteredSummaries.sumOf { max(0.0, it.availableBags) } }
+    val healthyCount = remember(filteredSummaries) { filteredSummaries.count { it.status == StockHealthStatus.HEALTHY } }
+    val watchCount = remember(filteredSummaries) { filteredSummaries.count { it.status == StockHealthStatus.LOW_WATCH } }
+    val criticalCount = remember(filteredSummaries) { filteredSummaries.count { it.status == StockHealthStatus.CRITICAL } }
+    val needingProdCount = remember(filteredSummaries) { filteredSummaries.count { it.netProductionNeededKg > 0.0 } }
+    val totalSuggestedBags = remember(filteredSummaries) { filteredSummaries.sumOf { it.suggestedBags } }
 
     // Production & Recovery Metrics
-    val totalProducedBags = filteredBatches.sumOf { it.bagsProduced }
-    val totalExpectedKg = filteredBatches.sumOf { it.expectedWeightKg }
-    val totalRecoveredKg = filteredBatches.sumOf { it.actualRecoveredKg }
+    val totalProducedBags = remember(filteredBatches) { filteredBatches.sumOf { it.bagsProduced } }
+    val totalExpectedKg = remember(filteredBatches) { filteredBatches.sumOf { it.expectedWeightKg } }
+    val totalRecoveredKg = remember(filteredBatches) { filteredBatches.sumOf { it.actualRecoveredKg } }
     val avgRecoveryPct = if (totalExpectedKg > 0.0) (totalRecoveredKg / totalExpectedKg) * 100.0 else 100.0
-    val flaggedLowBatches = filteredBatches.filter {
-        val target = targetRecByProductLower[it.productName.lowercase()] ?: 98.5
-        it.recoveryPct < target
+    val flaggedLowBatches = remember(filteredBatches, targetRecByProductLower) {
+        filteredBatches.filter {
+            val target = targetRecByProductLower[it.productName.lowercase()] ?: 98.5
+            it.recoveryPct < target
+        }
     }
 
     // Order Metrics
-    val activeOrders = filteredOrders.filter {
-        it.status == OrderStatus.OPEN.label || it.status == OrderStatus.PARTIALLY_DISPATCHED.label
+    val activeOrders = remember(filteredOrders) {
+        filteredOrders.filter {
+            it.status == OrderStatus.OPEN.label || it.status == OrderStatus.PARTIALLY_DISPATCHED.label
+        }
     }
-    val fulfilledOrderCount = filteredOrders.count { it.status == OrderStatus.FULFILLED.label }
-    val cancelledOrderCount = filteredOrders.count { it.status == OrderStatus.CANCELLED.label }
-    val priorityActiveOrders = activeOrders.filter { it.priority }
-    val activeOrderedTotalKg = activeOrders.sumOf { it.totalWeightKg }
-    val activeDispatchedTotalKg = activeOrders.sumOf { it.dispatchedWeightKg }
-    val activeRemainingTotalKg = activeOrders.sumOf { max(0.0, it.totalWeightKg - it.dispatchedWeightKg) }
+    val fulfilledOrderCount = remember(filteredOrders) { filteredOrders.count { it.status == OrderStatus.FULFILLED.label } }
+    val cancelledOrderCount = remember(filteredOrders) { filteredOrders.count { it.status == OrderStatus.CANCELLED.label } }
+    val priorityActiveOrders = remember(activeOrders) { activeOrders.filter { it.priority } }
+    val activeOrderedTotalKg = remember(activeOrders) { activeOrders.sumOf { it.totalWeightKg } }
+    val activeDispatchedTotalKg = remember(activeOrders) { activeOrders.sumOf { it.dispatchedWeightKg } }
+    val activeRemainingTotalKg = remember(activeOrders) {
+        activeOrders.sumOf { max(0.0, it.totalWeightKg - it.dispatchedWeightKg) }
+    }
     val activeFulfillmentFrac = if (activeOrderedTotalKg > 0.0) {
         (activeDispatchedTotalKg / activeOrderedTotalKg).toFloat().coerceIn(0f, 1f)
     } else 1f
-    val availByProdLower = filteredSummaries.associate { it.sku.productName.lowercase() to max(0.0, it.availableStockKg) }
-    val activeOrderShortfallKg = activeOrders
-        .groupBy { it.productName.lowercase() }
-        .entries
-        .sumOf { (prodLower, list) ->
-            val rem = list.sumOf { max(0.0, it.totalWeightKg - it.dispatchedWeightKg) }
-            val avail = availByProdLower[prodLower] ?: 0.0
-            max(0.0, rem - avail)
-        }
+    val availByProdLower = remember(filteredSummaries) {
+        filteredSummaries.associate { it.sku.productName.lowercase() to max(0.0, it.availableStockKg) }
+    }
+    val activeOrderShortfallKg = remember(activeOrders, availByProdLower) {
+        activeOrders
+            .groupBy { it.productName.lowercase() }
+            .entries
+            .sumOf { (prodLower, list) ->
+                val rem = list.sumOf { max(0.0, it.totalWeightKg - it.dispatchedWeightKg) }
+                val avail = availByProdLower[prodLower] ?: 0.0
+                max(0.0, rem - avail)
+            }
+    }
     val stockReadyOrderKg = max(0.0, activeRemainingTotalKg - activeOrderShortfallKg)
 
     // Dispatch Metrics
-    val deliveredDispatches = filteredDispatches.filter { it.resolvedStatusLabel() == DispatchStatus.DELIVERED.label }
-    val returnedDispatches = filteredDispatches.filter { it.resolvedStatusLabel() == DispatchStatus.RETURNED.label }
-    val heldDispatches = filteredDispatches.filter { it.resolvedStatusLabel() == DispatchStatus.HELD.label }
-    val totalNetDeliveredKg = filteredDispatches.sumOf { it.effectiveDispatchedWeightKg() }
-    val totalGrossDispatchedKg = filteredDispatches.sumOf { it.totalWeightKg }
-    val totalReturnedBags = returnedDispatches.sumOf { it.returnedBags }
-    val totalReturnedKg = returnedDispatches.sumOf { it.returnedWeightKg }
+    val deliveredDispatches = remember(filteredDispatches) {
+        filteredDispatches.filter { it.resolvedStatusLabel() == DispatchStatus.DELIVERED.label }
+    }
+    val returnedDispatches = remember(filteredDispatches) {
+        filteredDispatches.filter { it.resolvedStatusLabel() == DispatchStatus.RETURNED.label }
+    }
+    val heldDispatches = remember(filteredDispatches) {
+        filteredDispatches.filter { it.resolvedStatusLabel() == DispatchStatus.HELD.label }
+    }
+    val totalNetDeliveredKg = remember(filteredDispatches) {
+        filteredDispatches.sumOf { it.effectiveDispatchedWeightKg() }
+    }
+    val totalGrossDispatchedKg = remember(filteredDispatches) {
+        filteredDispatches.sumOf { it.totalWeightKg }
+    }
+    val totalReturnedBags = remember(returnedDispatches) { returnedDispatches.sumOf { it.returnedBags } }
+    val totalReturnedKg = remember(returnedDispatches) { returnedDispatches.sumOf { it.returnedWeightKg } }
     val netDeliveryRatePct = if (totalGrossDispatchedKg > 0.0) {
         (totalNetDeliveredKg / totalGrossDispatchedKg) * 100.0
     } else 100.0
-    val topReturnReasons = returnedDispatches
-        .map { it.returnReason.ifBlank { "Unspecified" } }
-        .groupingBy { it }
-        .eachCount()
-        .entries
-        .sortedByDescending { it.value }
-        .take(3)
+    val topReturnReasons = remember(returnedDispatches) {
+        returnedDispatches
+            .map { it.returnReason.ifBlank { "Unspecified" } }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .take(3)
+    }
 
     // Schedule Metrics
-    val scheduledRuns = filteredSchedules.filter { it.status == ScheduleStatus.SCHEDULED.label }
-    val inProgressRuns = filteredSchedules.filter { it.status == ScheduleStatus.IN_PROGRESS.label }
-    val completedRunsCount = filteredSchedules.count { it.status == ScheduleStatus.COMPLETED.label }
-    val activeRuns = scheduledRuns + inProgressRuns
-    val activeQueueBags = activeRuns.sumOf { it.targetBags }
+    val scheduledRuns = remember(filteredSchedules) {
+        filteredSchedules.filter { it.status == ScheduleStatus.SCHEDULED.label }
+    }
+    val inProgressRuns = remember(filteredSchedules) {
+        filteredSchedules.filter { it.status == ScheduleStatus.IN_PROGRESS.label }
+    }
+    val completedRunsCount = remember(filteredSchedules) {
+        filteredSchedules.count { it.status == ScheduleStatus.COMPLETED.label }
+    }
+    val activeRuns = remember(scheduledRuns, inProgressRuns) { scheduledRuns + inProgressRuns }
+    val activeQueueBags = remember(activeRuns) { activeRuns.sumOf { it.targetBags } }
 
     // Section Performance Breakdown
     val sectionBreakdowns = remember(filteredSummaries, filteredBatches, filteredDispatches, activeOrders, sectionFilter) {
@@ -366,10 +405,12 @@ fun SummaryScreen(
     val maxSectionAvailKg = sectionBreakdowns.maxOfOrNull { it.availKg }?.coerceAtLeast(1.0) ?: 1.0
 
     // Top Critical SKUs, Urgent Raw Materials, Top Customers, Top Dispatched SKUs
-    val topCriticalSkus = filteredSummaries
-        .filter { it.status == StockHealthStatus.CRITICAL }
-        .sortedByDescending { it.netProductionNeededKg }
-        .take(3)
+    val topCriticalSkus = remember(filteredSummaries) {
+        filteredSummaries
+            .filter { it.status == StockHealthStatus.CRITICAL }
+            .sortedByDescending { it.netProductionNeededKg }
+            .take(3)
+    }
     val urgentRawMaterials = remember(state.rawMaterialProjections) {
         state.rawMaterialProjections.filter {
             it.status == RawMaterialRiskStatus.CRITICAL || it.status == RawMaterialRiskStatus.LOW_WATCH
@@ -502,9 +543,7 @@ fun SummaryScreen(
                     ) {
                         Button(
                             onClick = {
-                                if (dailyReportPreview != null) {
-                                    showDownloadPrompt = true
-                                }
+                                showDownloadPrompt = true
                             },
                             shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -1377,9 +1416,7 @@ fun SummaryScreen(
                                     ) {
                                         Button(
                                             onClick = {
-                                                if (dailyReportPreview != null) {
-                                                    showMessengerDialog = true
-                                                }
+                                                showMessengerDialog = true
                                             },
                                             colors = ButtonDefaults.buttonColors(
                                                 containerColor = MessengerBlue,
@@ -1396,7 +1433,7 @@ fun SummaryScreen(
 
                                         OutlinedButton(
                                             onClick = {
-                                                val rep = dailyReportPreview
+                                                val rep = dailyReportPreview ?: buildReport(selectedDate, selectedDate, sectionFilter, resolvedExportSections)
                                                 if (rep != null) {
                                                     try {
                                                         val res = ReportExporter.saveReportToDownloads(context, rep, selectedExportFormat)
@@ -1421,7 +1458,8 @@ fun SummaryScreen(
 
                                         OutlinedButton(
                                             onClick = {
-                                                dailyReportPreview?.let { ReportExporter.printReportHtml(context, it) }
+                                                val rep = dailyReportPreview ?: buildReport(selectedDate, selectedDate, sectionFilter, resolvedExportSections)
+                                                rep?.let { ReportExporter.printReportHtml(context, it) }
                                             },
                                             modifier = Modifier
                                                 .minimumInteractiveComponentSize()
@@ -1434,11 +1472,12 @@ fun SummaryScreen(
 
                                         OutlinedButton(
                                             onClick = {
-                                                dailyReportPreview?.let { rep ->
+                                                val rep = dailyReportPreview ?: buildReport(selectedDate, selectedDate, sectionFilter, resolvedExportSections)
+                                                rep?.let {
                                                     val copied = copyReportTextToClipboard(
                                                         context,
                                                         "Bulacan Daily Summary ($selectedDate)",
-                                                        ReportExporter.buildPlainTextReport(rep)
+                                                        ReportExporter.buildPlainTextReport(it)
                                                     )
                                                     onShowToast(
                                                         if (copied) "Summary for $selectedDate copied to clipboard."
@@ -1947,7 +1986,13 @@ fun SummaryScreen(
         )
     }
 
-    val summaryReportForPrompt = dailyReportPreview
+    val summaryReportForPrompt = remember(dailyReportPreview, showDownloadPrompt, showMessengerDialog, selectedDate, sectionFilter, resolvedExportSections) {
+        dailyReportPreview ?: if (showDownloadPrompt || showMessengerDialog) {
+            buildReport(selectedDate, selectedDate, sectionFilter, resolvedExportSections)
+        } else {
+            null
+        }
+    }
     if (showDownloadPrompt && summaryReportForPrompt != null) {
         DownloadAlsoPdfXlsDialog(
             title = "Download Summary Report",

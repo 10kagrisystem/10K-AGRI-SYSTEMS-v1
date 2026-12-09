@@ -2,7 +2,9 @@ package com.example.data.local
 
 import android.content.Context
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
 import kotlin.math.max
 
 class FeedInventoryRepository(
@@ -224,42 +226,46 @@ class FeedInventoryRepository(
     }
 
     suspend fun syncInventorySnapshot(items: List<FeedInventoryLevelEntity>): Result<Unit> {
-        return try {
-            val sanitized = items.mapNotNull { item ->
-                val name = item.itemName.trim()
-                if (name.isBlank() || !item.stockQuantity.isFinite() || item.stockQuantity < 0.0) {
-                    null
-                } else {
-                    val existing = feedItemDao.getItemByName(name)
-                    val existingNote = existing?.notes?.trim().orEmpty()
-                    val incomingNote = item.notes.trim()
-                    val isAutoReprocessNote = existingNote.startsWith("REPROCESSED ") ||
-                        existingNote.startsWith("IN REPROCESS ") ||
-                        existingNote.startsWith("DAMAGED -")
-                    val resolvedNotes = when {
-                        incomingNote.isNotBlank() && (existingNote.isBlank() || isAutoReprocessNote) -> incomingNote
-                        isAutoReprocessNote -> ""
-                        else -> existingNote.ifBlank { incomingNote }
+        return withContext(Dispatchers.IO) {
+            try {
+                val existingByName = feedItemDao.getAllItemsOnce()
+                    .associateBy { it.itemName.trim().lowercase() }
+                val sanitized = items.mapNotNull { item ->
+                    val name = item.itemName.trim()
+                    if (name.isBlank() || !item.stockQuantity.isFinite() || item.stockQuantity < 0.0) {
+                        null
+                    } else {
+                        val existing = existingByName[name.lowercase()]
+                        val existingNote = existing?.notes?.trim().orEmpty()
+                        val incomingNote = item.notes.trim()
+                        val isAutoReprocessNote = existingNote.startsWith("REPROCESSED ") ||
+                            existingNote.startsWith("IN REPROCESS ") ||
+                            existingNote.startsWith("DAMAGED -")
+                        val resolvedNotes = when {
+                            incomingNote.isNotBlank() && (existingNote.isBlank() || isAutoReprocessNote) -> incomingNote
+                            isAutoReprocessNote -> ""
+                            else -> existingNote.ifBlank { incomingNote }
+                        }
+                        item.copy(
+                            id = existing?.id ?: 0L,
+                            itemName = name,
+                            unit = FeedMeasurementUnit.normalize(existing?.unit ?: item.unit),
+                            category = item.category.trim().ifBlank { existing?.category ?: "Finished Feed" },
+                            section = item.section.trim().ifBlank { existing?.section.orEmpty() },
+                            reorderThreshold = existing?.reorderThreshold ?: item.reorderThreshold.coerceAtLeast(0.0),
+                            notes = resolvedNotes
+                        )
                     }
-                    item.copy(
-                        id = existing?.id ?: 0L,
-                        itemName = name,
-                        unit = FeedMeasurementUnit.normalize(existing?.unit ?: item.unit),
-                        category = item.category.trim().ifBlank { existing?.category ?: "Finished Feed" },
-                        section = item.section.trim().ifBlank { existing?.section.orEmpty() },
-                        reorderThreshold = existing?.reorderThreshold ?: item.reorderThreshold.coerceAtLeast(0.0),
-                        notes = resolvedNotes
-                    )
                 }
+                if (sanitized.isNotEmpty()) {
+                    feedItemDao.insertItems(sanitized)
+                }
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
             }
-            if (sanitized.isNotEmpty()) {
-                feedItemDao.insertItems(sanitized)
-            }
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
         }
     }
 

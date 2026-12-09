@@ -49,6 +49,7 @@ import com.example.model.WorkspaceMember
 import com.example.model.WorkspaceRole
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
@@ -59,6 +60,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
@@ -720,7 +722,7 @@ class FeedMillViewModel(
         base.copy(boms = boms)
     }.combine(repository.observeReprocessItems(currentUserId)) { base, reprocessItems ->
         base.copy(reprocessItems = reprocessItems)
-    }
+    }.flowOn(Dispatchers.Default)
 
     private val forecastParamsFlow = combine(
         _lookbackDays,
@@ -733,6 +735,7 @@ class FeedMillViewModel(
     }
 
     private var dailyAutoSaveJob: Job? = null
+    private var localSnapshotSyncJob: Job? = null
     private var lastAutoSavedDailyKey: String = ""
 
     private val dailyLogsStream = repository.observeDailyLogs(currentUserId)
@@ -792,80 +795,80 @@ class FeedMillViewModel(
     }.onEach { state ->
         if (state is OpsUiState.Ready) {
             if (localInventoryRepository != null) {
-                val nowMs = System.currentTimeMillis()
-                val finishedEntities = state.summaries.map { summary ->
-                    val reproNotes = buildList {
-                        if (summary.reprocessedKg > 0.0) {
-                            add("REPROCESSED +${OperationsCalculator.formatKg(summary.reprocessedKg)} kg (${summary.reprocessedBags} bags)")
-                        }
-                        if (summary.pendingReprocessKg > 0.0) {
-                            val fastTag = if (summary.pendingFastActionCount > 0) " • FAST ACTION (${summary.pendingFastActionCount})" else ""
-                            add("IN REPROCESS ${OperationsCalculator.formatKg(summary.pendingReprocessKg)} kg$fastTag")
-                        }
-                        if (summary.damagedReprocessKg > 0.0) {
-                            add("DAMAGED -${OperationsCalculator.formatKg(summary.damagedReprocessKg)} kg (${summary.damagedReprocessBags} bags)")
-                        }
-                    }.joinToString(" | ")
-                    FeedInventoryLevelEntity(
-                        itemName = summary.sku.productName,
-                        stockQuantity = summary.availableStockKg,
-                        unit = "kg",
-                        category = "Finished Feed",
-                        section = summary.sku.section,
-                        notes = reproNotes,
-                        lastUpdatedTimestamp = nowMs
-                    )
-                }
-                val rawEntities = state.rawMaterials.map { mat ->
-                    FeedInventoryLevelEntity(
-                        itemName = mat.name,
-                        stockQuantity = mat.currentStockKg,
-                        unit = "kg",
-                        category = mat.category,
-                        section = mat.supplierName,
-                        lastUpdatedTimestamp = nowMs
-                    )
-                }
-                viewModelScope.launch {
+                localSnapshotSyncJob?.cancel()
+                localSnapshotSyncJob = viewModelScope.launch(Dispatchers.Default) {
+                    delay(250L)
+                    val nowMs = System.currentTimeMillis()
+                    val finishedEntities = state.summaries.map { summary ->
+                        val reproNotes = buildList {
+                            if (summary.reprocessedKg > 0.0) {
+                                add("REPROCESSED +${OperationsCalculator.formatKg(summary.reprocessedKg)} kg (${summary.reprocessedBags} bags)")
+                            }
+                            if (summary.pendingReprocessKg > 0.0) {
+                                val fastTag = if (summary.pendingFastActionCount > 0) " • FAST ACTION (${summary.pendingFastActionCount})" else ""
+                                add("IN REPROCESS ${OperationsCalculator.formatKg(summary.pendingReprocessKg)} kg$fastTag")
+                            }
+                            if (summary.damagedReprocessKg > 0.0) {
+                                add("DAMAGED -${OperationsCalculator.formatKg(summary.damagedReprocessKg)} kg (${summary.damagedReprocessBags} bags)")
+                            }
+                        }.joinToString(" | ")
+                        FeedInventoryLevelEntity(
+                            itemName = summary.sku.productName,
+                            stockQuantity = summary.availableStockKg,
+                            unit = "kg",
+                            category = "Finished Feed",
+                            section = summary.sku.section,
+                            notes = reproNotes,
+                            lastUpdatedTimestamp = nowMs
+                        )
+                    }
+                    val rawEntities = state.rawMaterials.map { mat ->
+                        FeedInventoryLevelEntity(
+                            itemName = mat.name,
+                            stockQuantity = mat.currentStockKg,
+                            unit = "kg",
+                            category = mat.category,
+                            section = mat.supplierName,
+                            lastUpdatedTimestamp = nowMs
+                        )
+                    }
                     localInventoryRepository.syncInventorySnapshot(finishedEntities + rawEntities)
                 }
             }
             if (userRole.value.canWriteOperations && state.skus.isNotEmpty()) {
-                val todayIso = currentDateLabel()
-                val logs = OperationsCalculator.computeDailyLogs(
-                    skus = state.skus,
-                    batches = state.batches,
-                    dispatches = state.dispatches,
-                    orders = state.orders,
-                    todayIso = todayIso,
-                    extraDates = state.savedDailyLogs.map { it.date }
-                )
-                val todayLog = logs.firstOrNull { it.date == todayIso }
-                if (todayLog != null) {
+                dailyAutoSaveJob?.cancel()
+                dailyAutoSaveJob = viewModelScope.launch(Dispatchers.Default) {
+                    delay(1500L)
+                    val todayIso = currentDateLabel()
+                    val logs = OperationsCalculator.computeDailyLogs(
+                        skus = state.skus,
+                        batches = state.batches,
+                        dispatches = state.dispatches,
+                        orders = state.orders,
+                        todayIso = todayIso,
+                        extraDates = state.savedDailyLogs.map { it.date }
+                    )
+                    val todayLog = logs.firstOrNull { it.date == todayIso } ?: return@launch
                     val fingerprint = OperationsCalculator.computeDailyLogFingerprint(todayLog)
                     val dedupeKey = "$todayIso|$fingerprint"
                     val cloudRecord = state.savedDailyLogs.firstOrNull { it.date == todayIso }
                     if (dedupeKey != lastAutoSavedDailyKey && cloudRecord?.snapshotHash != fingerprint) {
-                        dailyAutoSaveJob?.cancel()
-                        dailyAutoSaveJob = viewModelScope.launch {
-                            delay(1500L)
-                            val res = repository.upsertDailyLogSnapshot(
-                                userId = currentUserId,
-                                dayLog = todayLog,
-                                snapshotHash = fingerprint,
-                                saveMode = "Auto",
-                                savedByEmail = signedInEmail,
-                                savedTimeLabel = currentTimeLabel()
-                            )
-                            if (res.isSuccess) {
-                                lastAutoSavedDailyKey = dedupeKey
-                            }
+                        val res = repository.upsertDailyLogSnapshot(
+                            userId = currentUserId,
+                            dayLog = todayLog,
+                            snapshotHash = fingerprint,
+                            saveMode = "Auto",
+                            savedByEmail = signedInEmail,
+                            savedTimeLabel = currentTimeLabel()
+                        )
+                        if (res.isSuccess) {
+                            lastAutoSavedDailyKey = dedupeKey
                         }
                     }
                 }
             }
         }
-    }.catch { error ->
+    }.flowOn(Dispatchers.Default).catch { error ->
         val firestoreError = generateSequence(error) { it.cause }
             .filterIsInstance<FirebaseFirestoreException>()
             .firstOrNull()
