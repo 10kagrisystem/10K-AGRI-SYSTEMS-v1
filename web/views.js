@@ -24,7 +24,7 @@ import {
   resolveRole,
   summarizeSelectedOrders,
   todayIsoDate
-} from "./operations.js?v=20261209b";
+} from "./operations.js?v=20261209c";
 
 function buildProductSectionMap(skus = []) {
   const map = new Map();
@@ -509,6 +509,10 @@ export function renderOrdersTab(state, activeRole) {
   const visibleSelectedCount = rows.filter((o) => selectedIds.has(o.id)).length;
   const allVisibleSelected = rows.length > 0 && visibleSelectedCount === rows.length;
   const openVisibleRows = rows.filter((o) => o.status === "Open" || o.status === "Partially Dispatched");
+  const visibleTotals = summarizeSelectedOrders(
+    rows,
+    new Set(rows.map((o) => o.id))
+  );
   const summary = summarizeSelectedOrders(state.orders, selectedIds);
   const hasSelection = summary.totalCount > 0;
   const hiddenSelectedCount = Math.max(0, summary.totalCount - visibleSelectedCount);
@@ -541,6 +545,24 @@ export function renderOrdersTab(state, activeRole) {
           .join("")}
       </div>
 
+      <div class="orders-totals-strip no-print">
+        <div class="orders-total-pill">
+          <span class="orders-total-label">Total Ordered</span>
+          <strong>${formatNum(visibleTotals.totalOrderedKg, 0)} kg</strong>
+          <span class="orders-total-bags">${formatBags(visibleTotals.totalOrderedBags)} bags</span>
+        </div>
+        <div class="orders-total-pill">
+          <span class="orders-total-label">Dispatched</span>
+          <strong>${formatNum(visibleTotals.totalDispatchedKg, 0)} kg</strong>
+          <span class="orders-total-bags">${formatBags(visibleTotals.totalDispatchedBags)} bags</span>
+        </div>
+        <div class="orders-total-pill">
+          <span class="orders-total-label">Open Remaining</span>
+          <strong>${formatNum(visibleTotals.totalRemainingKg, 0)} kg</strong>
+          <span class="orders-total-bags">${formatBags(visibleTotals.totalRemainingBags)} bags left</span>
+        </div>
+      </div>
+
       <div class="orders-selection-bar no-print ${hasSelection ? "has-selection" : ""}">
         <div class="orders-selection-summary">
           ${
@@ -550,8 +572,8 @@ export function renderOrdersTab(state, activeRole) {
                    ${summary.customerCount} customer${summary.customerCount === 1 ? "" : "s"} •
                    ${
                      summary.activeCount > 0
-                       ? `${formatNum(summary.totalRemainingBags, 0)} b (${formatNum(summary.totalRemainingKg, 0)} kg left)`
-                       : `${formatNum(summary.totalOrderedBags, 0)} b (${formatNum(summary.totalOrderedKg, 0)} kg total)`
+                       ? `${formatBags(summary.totalRemainingBags)} bags left (${formatNum(summary.totalRemainingKg, 0)} kg) • ${formatBags(summary.totalDispatchedBags)} / ${formatBags(summary.totalOrderedBags)} bags (${formatNum(summary.totalDispatchedKg, 0)} / ${formatNum(summary.totalOrderedKg, 0)} kg)`
+                       : `${formatBags(summary.totalOrderedBags)} bags total (${formatNum(summary.totalOrderedKg, 0)} kg)${summary.totalDispatchedKg > 0 ? ` • ${formatBags(summary.totalDispatchedBags)} bags dispatched (${formatNum(summary.totalDispatchedKg, 0)} kg)` : ""}`
                    }${hiddenSelectedCount > 0 ? ` • ${hiddenSelectedCount} outside current filter` : ""}
                  </span>`
               : `<span class="orders-selection-meta">Select multiple orders for batch dispatch, grouped milling schedules, or bulk status updates:</span>`
@@ -629,6 +651,13 @@ export function renderOrdersTab(state, activeRole) {
                     .map((o) => {
                       const canEdit = activeRole.canWriteOperations && (o.status === "Open" || o.status === "Partially Dispatched");
                       const isSelected = selectedIds.has(o.id);
+                      const bagWt = Math.max(0.1, Number(o.bagWeightKg || 25));
+                      const totalKg = Math.max(0, Number(o.totalWeightKg || Number(o.orderedBags || 0) * bagWt));
+                      const dispKg = Math.max(0, Number(o.dispatchedWeightKg || 0));
+                      const remKg = Math.max(0, totalKg - dispKg);
+                      const orderedBags = Math.max(0, Number(o.orderedBags || totalKg / bagWt));
+                      const dispBags = dispKg > 0.01 ? dispKg / bagWt : 0;
+                      const remBags = remKg > 0.01 ? Math.max(1, Math.ceil(remKg / bagWt)) : 0;
                       return `<tr class="${isSelected ? "tr-selected" : ""}">
                         <td class="col-select no-print">
                           <input
@@ -641,8 +670,11 @@ export function renderOrdersTab(state, activeRole) {
                         </td>
                         <td><strong>${escapeHtml(o.orderCode)}</strong>${o.rushOrder ? ' <span class="pill pill-critical">RUSH</span>' : o.priority ? ' <span class="pill pill-warn">PRIORITY</span>' : ""}</td>
                         <td>${escapeHtml(o.customer)}</td>
-                        <td>${escapeHtml(o.productName)} (${o.orderedBags} b)</td>
-                        <td>${formatNum(o.dispatchedWeightKg, 0)} / ${formatNum(o.totalWeightKg, 0)} kg</td>
+                        <td>${escapeHtml(o.productName)} <span class="orders-bulk-sub">(${formatBags(orderedBags)} bags × ${formatBags(bagWt)} kg/bag)</span></td>
+                        <td>
+                          <div><strong>${formatNum(dispKg, 0)} / ${formatNum(totalKg, 0)} kg</strong></div>
+                          <div class="orders-bulk-sub">${formatBags(dispBags)} / ${formatBags(orderedBags)} bags${remKg > 0.01 ? ` • ${formatBags(remBags)} bags left (${formatNum(remKg, 0)} kg)` : " • Fulfilled"}</div>
+                        </td>
                         <td>${escapeHtml(o.dueDate)}</td>
                         <td>${statusPill(o.status)}</td>
                         <td class="action-cell">

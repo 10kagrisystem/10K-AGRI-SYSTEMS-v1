@@ -1249,6 +1249,10 @@ test("summarizeSelectedOrders aggregates counts, remaining bags/kg, and statuses
   assert.equal(sum.fulfilledCount, 0);
   assert.equal(sum.customerCount, 2);
   assert.equal(sum.productRunCount, 2);
+  assert.equal(sum.totalOrderedKg, 7000);
+  assert.equal(sum.totalOrderedBags, 160);
+  assert.equal(sum.totalDispatchedKg, 250);
+  assert.equal(sum.totalDispatchedBags, 10);
   assert.equal(sum.totalRemainingKg, 5750);
   assert.equal(sum.totalRemainingBags, 130);
 });
@@ -1325,7 +1329,11 @@ test("buildGroupedScheduleSeedsFromOrders combines matching products and compute
   assert.ok(barako);
   assert.equal(barako.section, "PANDACAQUI");
   assert.equal(barako.totalRemainingKg, 4500);
+  assert.equal(barako.totalRemainingBags, 90);
+  assert.equal(barako.availableStockKg, 1000);
+  assert.equal(barako.availableStockBags, 20);
   assert.equal(barako.shortfallKg, 3500);
+  assert.equal(barako.shortfallBags, 70);
   assert.equal(barako.targetBags, 70);
   assert.equal(barako.lineRemarks, "PELLET MILL 1");
   assert.deepEqual(barako.linkedOrderIds, ["o1", "o2"]);
@@ -1333,7 +1341,11 @@ test("buildGroupedScheduleSeedsFromOrders combines matching products and compute
 
   const corn = grouped.items.find((it) => it.productName === "BALANOK CORN");
   assert.ok(corn);
+  assert.equal(corn.totalRemainingKg, 1000);
+  assert.equal(corn.totalRemainingBags, 20);
+  assert.equal(corn.availableStockBags, 100);
   assert.equal(corn.shortfallKg, 0);
+  assert.equal(corn.shortfallBags, 0);
   assert.equal(corn.targetBags, 20);
   assert.deepEqual(corn.linkedOrderIds, ["o3"]);
 });
@@ -1371,6 +1383,9 @@ test("buildOrderBatchDispatchSeedRows filters active orders and numbers DR refs"
 
   assert.equal(rows.length, 1);
   assert.equal(rows[0].orderId, "o1");
+  assert.equal(rows[0].totalKg, 5000);
+  assert.equal(rows[0].remainingKg, 3500);
+  assert.equal(rows[0].remainingBags, 70);
   assert.equal(rows[0].bagsDispatched, 70);
   assert.equal(rows[0].sourcePlant, "PANDACAQUI");
   assert.equal(rows[0].drReference, "DR-9901");

@@ -19,18 +19,19 @@ import {
   computeSkuSummaries,
   filterUnifiedBomMaterials,
   findMatchingExistingSku,
+  formatBags,
   formatKg,
   inferMaterialSector,
   inferMovementTag,
   parseBulkSkuCsv,
   todayIsoDate
-} from "./operations.js?v=20261209b";
+} from "./operations.js?v=20261209c";
 import {
   canvasToBlob,
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261209b";
+} from "./snapshot.js?v=20261209c";
 
 export function escapeAttr(value) {
   return String(value ?? "")
@@ -1209,6 +1210,7 @@ export function openOrderModal(state, existingOrder, actions) {
               <input name="bagWeightKg" type="number" step="0.1" min="0.1" value="${escapeAttr(o.bagWeightKg)}" required />
             </div>
           </div>
+          <div id="edit-order-total-bar" class="order-multi-total-bar"></div>
           <div class="form-row-2">
             <div class="form-field">
               <label>Order Date</label>
@@ -1228,6 +1230,18 @@ export function openOrderModal(state, existingOrder, actions) {
       `,
       (root) => {
         const form = root.querySelector("#order-form");
+        const totalBar = root.querySelector("#edit-order-total-bar");
+        const updateEditOrderTotal = () => {
+          const bags = Math.max(0, Math.round(Number(form.orderedBags.value || 0)));
+          const bagWt = Math.max(0.1, Number(form.bagWeightKg.value || 25));
+          const totalKg = bags * bagWt;
+          if (totalBar) {
+            totalBar.textContent = `Order Total: ${formatBags(bags)} total bags (${formatBags(bagWt)} kg/bag) • ${formatKg(totalKg)} kg`;
+          }
+        };
+        form.orderedBags.oninput = updateEditOrderTotal;
+        form.bagWeightKg.oninput = updateEditOrderTotal;
+        updateEditOrderTotal();
         form.onsubmit = async (e) => {
           e.preventDefault();
           await actions.saveOrder(existingOrder, {
@@ -1659,10 +1673,12 @@ export function openDispatchModal(state, { dispatch = null, prefillOrder = null 
           <select name="linkedOrderId">
             <option value="">Unlinked / Direct Dispatch</option>
             ${openOrders
-              .map(
-                (o) =>
-                  `<option value="${escapeAttr(o.id)}" ${o.id === d.linkedOrderId ? "selected" : ""}>${escapeAttr(o.orderCode)} • ${escapeAttr(o.customer)} • ${escapeAttr(o.productName)} (${Math.max(0, Math.round(o.totalWeightKg - o.dispatchedWeightKg))} kg left)</option>`
-              )
+              .map((o) => {
+                const bagWt = Math.max(0.1, Number(o.bagWeightKg || 25));
+                const remKg = Math.max(0, Number(o.totalWeightKg || 0) - Number(o.dispatchedWeightKg || 0));
+                const remBags = remKg > 0.01 ? Math.max(1, Math.ceil(remKg / bagWt)) : 0;
+                return `<option value="${escapeAttr(o.id)}" ${o.id === d.linkedOrderId ? "selected" : ""}>${escapeAttr(o.orderCode)} • ${escapeAttr(o.customer)} • ${escapeAttr(o.productName)} (${formatBags(remBags)} bags • ${Math.round(remKg).toLocaleString()} kg left)</option>`;
+              })
               .join("")}
           </select>
         </div>
@@ -1893,9 +1909,12 @@ export function openScheduleModal(state, { schedule = null, prefillSku = null, p
             <select name="linkedOrderId">
               <option value="">None / Stock Build</option>
               ${openOrders
-                .map(
-                  (o) => `<option value="${escapeAttr(o.id)}" ${o.id === s.linkedOrderId ? "selected" : ""}>${escapeAttr(o.orderCode)} • ${escapeAttr(o.customer)} (${escapeAttr(o.productName)})</option>`
-                )
+                .map((o) => {
+                  const bagWt = Math.max(0.1, Number(o.bagWeightKg || 25));
+                  const remKg = Math.max(0, Number(o.totalWeightKg || 0) - Number(o.dispatchedWeightKg || 0));
+                  const remBags = remKg > 0.01 ? Math.max(1, Math.ceil(remKg / bagWt)) : 0;
+                  return `<option value="${escapeAttr(o.id)}" ${o.id === s.linkedOrderId ? "selected" : ""}>${escapeAttr(o.orderCode)} • ${escapeAttr(o.customer)} • ${escapeAttr(o.productName)} (${formatBags(remBags)} bags • ${Math.round(remKg).toLocaleString()} kg left)</option>`;
+                })
                 .join("")}
             </select>
           </div>
@@ -2189,8 +2208,10 @@ export function openScheduleModal(state, { schedule = null, prefillSku = null, p
                           <option value="">None / Stock Build</option>
                           ${orderedList
                             .map((o) => {
+                              const bagWt = Math.max(0.1, Number(o.bagWeightKg || 25));
                               const remKg = Math.max(0, Math.round(Number(o.totalWeightKg || 0) - Number(o.dispatchedWeightKg || 0)));
-                              return `<option value="${escapeAttr(o.id)}" ${o.id === run.linkedOrderId ? "selected" : ""}>${escapeAttr(o.orderCode)} • ${escapeAttr(o.customer)} (${remKg}kg)</option>`;
+                              const remBags = remKg > 0.01 ? Math.max(1, Math.ceil(remKg / bagWt)) : 0;
+                              return `<option value="${escapeAttr(o.id)}" ${o.id === run.linkedOrderId ? "selected" : ""}>${escapeAttr(o.orderCode)} • ${escapeAttr(o.customer)} (${formatBags(remBags)} bags • ${remKg.toLocaleString()} kg left)</option>`;
                             })
                             .join("")}
                         </select>
@@ -4505,11 +4526,11 @@ export function openMultiOrderDispatchModal(state, selectedOrders = [], actions)
                     </td>
                     <td>
                       <strong>${escapeAttr(row.productName)}</strong>
-                      <div class="orders-bulk-sub">${Number(row.bagWeightKg).toFixed(1)} kg/bag</div>
+                      <div class="orders-bulk-sub">${formatBags(row.bagWeightKg)} kg/bag</div>
                     </td>
                     <td>
-                      ${Math.round(row.remainingKg).toLocaleString()} kg
-                      <div class="orders-bulk-sub">Ordered ${row.orderedBags} b</div>
+                      <div><strong>${Math.round(row.remainingKg).toLocaleString()} kg</strong> (${formatBags(row.remainingBags ?? row.bagsDispatched)} bags left)</div>
+                      <div class="orders-bulk-sub">Ordered: ${formatBags(row.orderedBags)} bags (${Math.round(row.totalKg ?? row.orderedBags * row.bagWeightKg).toLocaleString()} kg)</div>
                     </td>
                     <td>
                       <input type="text" data-disp-dr value="${escapeAttr(row.drReference)}" maxlength="80" required />
@@ -4716,15 +4737,15 @@ export function openMultiOrderScheduleModal(state, selectedOrders = [], actions)
                     </td>
                     <td>
                       <strong>${escapeAttr(item.productName)}</strong>
-                      <div class="orders-bulk-sub">${Number(item.bagWeightKg).toFixed(1)} kg/bag</div>
+                      <div class="orders-bulk-sub">${formatBags(item.bagWeightKg)} kg/bag</div>
                     </td>
                     <td>
                       <div>${escapeAttr(item.linkedOrderCodes.join(", "))}</div>
                       <div class="orders-bulk-sub">${escapeAttr(item.customers.join(", ") || "Customer")}</div>
                     </td>
                     <td>
-                      <div>Need: ${Math.round(item.totalRemainingKg).toLocaleString()} kg</div>
-                      <div class="orders-bulk-sub">Stock: ${Math.round(item.availableStockKg).toLocaleString()} kg${item.shortfallKg > 0 ? ` • Short ${Math.round(item.shortfallKg).toLocaleString()} kg` : ""}</div>
+                      <div>Need: ${Math.round(item.totalRemainingKg).toLocaleString()} kg (${formatBags(item.totalRemainingBags ?? Math.ceil(item.totalRemainingKg / item.bagWeightKg))} bags)</div>
+                      <div class="orders-bulk-sub">Stock: ${Math.round(item.availableStockKg).toLocaleString()} kg (${formatBags(item.availableStockBags ?? item.availableStockKg / item.bagWeightKg)} bags)${item.shortfallKg > 0 ? ` • Short ${Math.round(item.shortfallKg).toLocaleString()} kg (${formatBags(item.shortfallBags ?? Math.ceil(item.shortfallKg / item.bagWeightKg))} bags)` : ""}</div>
                     </td>
                     <td>
                       <input type="number" min="1" step="1" data-sched-bags value="${escapeAttr(item.targetBags)}" required />

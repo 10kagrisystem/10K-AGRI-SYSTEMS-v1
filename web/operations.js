@@ -4036,6 +4036,7 @@ export function summarizeSelectedOrders(orders = [], selectedIds = new Set()) {
   const activeProductSet = new Set();
   let totalOrderedBags = 0;
   let totalOrderedKg = 0;
+  let totalDispatchedBags = 0;
   let totalDispatchedKg = 0;
   let totalRemainingBags = 0;
   let totalRemainingKg = 0;
@@ -4050,6 +4051,9 @@ export function summarizeSelectedOrders(orders = [], selectedIds = new Set()) {
     totalOrderedBags += bags;
     totalOrderedKg += totalKg;
     totalDispatchedKg += dispKg;
+    if (dispKg > 0.01) {
+      totalDispatchedBags += Number((dispKg / bagWt).toFixed(1));
+    }
 
     if (o.status === "Open" || o.status === "Partially Dispatched") {
       const prodKey = String(o.productName || "").trim().toLowerCase();
@@ -4075,6 +4079,7 @@ export function summarizeSelectedOrders(orders = [], selectedIds = new Set()) {
     productRunCount: activeProductSet.size,
     totalOrderedBags,
     totalOrderedKg: Number(totalOrderedKg.toFixed(2)),
+    totalDispatchedBags: Number(totalDispatchedBags.toFixed(1)),
     totalDispatchedKg: Number(totalDispatchedKg.toFixed(2)),
     totalRemainingBags,
     totalRemainingKg: Number(totalRemainingKg.toFixed(2))
@@ -4158,8 +4163,11 @@ export function buildGroupedScheduleSeedsFromOrders({ selectedOrders = [], skus 
       linkedOrderCodes,
       customers,
       availableStockKg: Number(availableStockKg.toFixed(2)),
+      availableStockBags: Number((availableStockKg / bagWeightKg).toFixed(1)),
       totalRemainingKg: Number(totalRemainingKg.toFixed(2)),
-      shortfallKg
+      totalRemainingBags: totalRemainingKg > 0.01 ? Math.max(1, Math.ceil(totalRemainingKg / bagWeightKg)) : 0,
+      shortfallKg,
+      shortfallBags: shortfallKg > 0.01 ? Math.max(1, Math.ceil(shortfallKg / bagWeightKg)) : 0
     });
   }
 
@@ -4183,7 +4191,8 @@ export function buildOrderBatchDispatchSeedRows({ selectedOrders = [], skus = []
     const totalKg = Math.max(0, Number(ord.totalWeightKg || Number(ord.orderedBags || 0) * bagWeightKg));
     const dispKg = Math.max(0, Number(ord.dispatchedWeightKg || 0));
     const remainingKg = Math.max(0, Number((totalKg - dispKg).toFixed(2)));
-    const bagsDispatched = Math.max(1, Math.ceil((remainingKg > 0 ? remainingKg : bagWeightKg) / bagWeightKg));
+    const remainingBags = remainingKg > 0.01 ? Math.max(1, Math.ceil(remainingKg / bagWeightKg)) : 0;
+    const bagsDispatched = Math.max(1, remainingBags || 1);
     const sourcePlant = PLANT_SECTIONS.includes(ord.section)
       ? ord.section
       : PLANT_SECTIONS.includes(sku?.section)
@@ -4199,7 +4208,9 @@ export function buildOrderBatchDispatchSeedRows({ selectedOrders = [], skus = []
       productName: String(ord.productName || ""),
       orderedBags: Math.max(1, Math.round(Number(ord.orderedBags || bagsDispatched))),
       bagWeightKg,
+      totalKg: Number(totalKg.toFixed(2)),
       remainingKg,
+      remainingBags,
       bagsDispatched,
       sourcePlant,
       drReference

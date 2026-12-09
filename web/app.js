@@ -109,12 +109,12 @@ import {
   resolvedDispatchStatus,
   summarizeSelectedOrders,
   todayIsoDate
-} from "./operations.js?v=20261209b";
+} from "./operations.js?v=20261209c";
 import {
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261209b";
+} from "./snapshot.js?v=20261209c";
 import {
   escapeHtml,
   formatNum,
@@ -134,7 +134,7 @@ import {
   renderScheduleTab,
   renderSummaryTab,
   renderTeamTab
-} from "./views.js?v=20261209b";
+} from "./views.js?v=20261209c";
 import {
   closeModal,
   openAdjustRawModal,
@@ -161,7 +161,7 @@ import {
   openSelectiveResetModal,
   openSkuModal,
   openSkuTemplateModal
-} from "./modals.js?v=20261209b";
+} from "./modals.js?v=20261209c";
 
 const firebaseApp = initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(firebaseApp);
@@ -3941,19 +3941,31 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
       if (!selectedOrders.length) return;
       downloadCsv(
         `feedmill_selected_orders_${todayIsoDate()}.csv`,
-        ["Order Code", "Customer", "Product", "Ordered Bags", "Total Kg", "Dispatched Kg", "Due Date", "Status", "Priority", "Rush"],
-        selectedOrders.map((o) => [
-          o.orderCode,
-          o.customer,
-          o.productName,
-          o.orderedBags,
-          o.totalWeightKg,
-          o.dispatchedWeightKg,
-          o.dueDate,
-          o.status,
-          o.priority ? "Yes" : "No",
-          o.rushOrder ? "Yes" : "No"
-        ])
+        ["Order Code", "Customer", "Product", "Bag Weight (kg)", "Ordered Bags", "Total Kg", "Dispatched Bags", "Dispatched Kg", "Remaining Bags", "Remaining Kg", "Due Date", "Status", "Priority", "Rush"],
+        selectedOrders.map((o) => {
+          const bagWt = Math.max(0.1, Number(o.bagWeightKg || 25));
+          const totalKg = Math.max(0, Number(o.totalWeightKg || Number(o.orderedBags || 0) * bagWt));
+          const dispKg = Math.max(0, Number(o.dispatchedWeightKg || 0));
+          const remKg = Math.max(0, totalKg - dispKg);
+          const dispBags = dispKg > 0.01 ? Number((dispKg / bagWt).toFixed(1)) : 0;
+          const remBags = remKg > 0.01 ? Math.max(1, Math.ceil(remKg / bagWt)) : 0;
+          return [
+            o.orderCode,
+            o.customer,
+            o.productName,
+            bagWt,
+            o.orderedBags,
+            totalKg,
+            dispBags,
+            dispKg,
+            remBags,
+            remKg,
+            o.dueDate,
+            o.status,
+            o.priority ? "Yes" : "No",
+            o.rushOrder ? "Yes" : "No"
+          ];
+        })
       );
       showToast(`Exported ${selectedOrders.length} selected order(s).`);
     };
@@ -4786,8 +4798,16 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
       } else if (state.activeTab === "orders") {
         downloadCsv(
           `feedmill_orders_${todayIsoDate()}.csv`,
-          ["Order Code", "Customer", "Product", "Ordered Bags", "Total Kg", "Dispatched Kg", "Due Date", "Status"],
-          state.orders.map((o) => [o.orderCode, o.customer, o.productName, o.orderedBags, o.totalWeightKg, o.dispatchedWeightKg, o.dueDate, o.status])
+          ["Order Code", "Customer", "Product", "Bag Weight (kg)", "Ordered Bags", "Total Kg", "Dispatched Bags", "Dispatched Kg", "Remaining Bags", "Remaining Kg", "Due Date", "Status"],
+          state.orders.map((o) => {
+            const bagWt = Math.max(0.1, Number(o.bagWeightKg || 25));
+            const totalKg = Math.max(0, Number(o.totalWeightKg || Number(o.orderedBags || 0) * bagWt));
+            const dispKg = Math.max(0, Number(o.dispatchedWeightKg || 0));
+            const remKg = Math.max(0, totalKg - dispKg);
+            const dispBags = dispKg > 0.01 ? Number((dispKg / bagWt).toFixed(1)) : 0;
+            const remBags = remKg > 0.01 ? Math.max(1, Math.ceil(remKg / bagWt)) : 0;
+            return [o.orderCode, o.customer, o.productName, bagWt, o.orderedBags, totalKg, dispBags, dispKg, remBags, remKg, o.dueDate, o.status];
+          })
         );
       } else if (state.activeTab === "dispatched") {
         downloadCsv(
