@@ -63,6 +63,7 @@ import {
   buildMemberRoleUpdatePayload,
   buildMessengerSummaryText,
   buildMultipleOrdersCreatePayloads,
+  buildMultipleSchedulesCreatePayloads,
   buildOrderCreatePayload,
   buildOrderUpdatePayload,
   buildPlantReport,
@@ -108,12 +109,12 @@ import {
   resolvedDispatchStatus,
   summarizeSelectedOrders,
   todayIsoDate
-} from "./operations.js?v=20261209a";
+} from "./operations.js?v=20261209b";
 import {
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261209a";
+} from "./snapshot.js?v=20261209b";
 import {
   escapeHtml,
   formatNum,
@@ -133,7 +134,7 @@ import {
   renderScheduleTab,
   renderSummaryTab,
   renderTeamTab
-} from "./views.js?v=20261209a";
+} from "./views.js?v=20261209b";
 import {
   closeModal,
   openAdjustRawModal,
@@ -160,7 +161,7 @@ import {
   openSelectiveResetModal,
   openSkuModal,
   openSkuTemplateModal
-} from "./modals.js?v=20261209a";
+} from "./modals.js?v=20261209b";
 
 const firebaseApp = initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(firebaseApp);
@@ -2548,6 +2549,47 @@ const modalActions = {
         closeModal();
         showToast(`Updated schedule for ${existingSchedule.productName}.`);
         logBreadcrumb({ category: "Schedule", action: "Updated Schedule", details: existingSchedule.productName, entityRef: existingSchedule.id, severity: "Success" });
+      } else if (Array.isArray(input?.items)) {
+        const { schedules, totalBags } = buildMultipleSchedulesCreatePayloads(
+          ownerId,
+          input,
+          input.items,
+          serverTimestamp()
+        );
+        if (!schedules.length) {
+          showToast("Select at least one valid feed product run.");
+          return;
+        }
+        if (schedules.length === 1) {
+          const id = makeDocId("sch");
+          const payload = schedules[0];
+          await setDoc(doc(db, "users", ownerId, "schedules", id), payload);
+          closeModal();
+          showToast(`Queued ${payload.targetBags} bags of ${payload.productName}.`);
+          logBreadcrumb({
+            category: "Schedule",
+            action: "Scheduled Milling Run",
+            details: `${payload.productName} (${payload.targetBags} bags)`,
+            entityRef: id,
+            severity: "Success"
+          });
+        } else {
+          const ops = schedules.map((payload) => ({
+            type: "set",
+            ref: doc(db, "users", ownerId, "schedules", makeDocId("sch")),
+            data: payload
+          }));
+          await commitOperationsInChunks(ops);
+          closeModal();
+          showToast(`Queued ${schedules.length} milling runs (${totalBags.toLocaleString()} total bags).`);
+          logBreadcrumb({
+            category: "Schedule",
+            action: `Scheduled ${schedules.length} Milling Runs`,
+            details: `${schedules.length} feed products • ${totalBags} bags`,
+            entityRef: input.scheduledDate || todayIsoDate(),
+            severity: "Success"
+          });
+        }
       } else {
         const id = makeDocId("sch");
         const payload = buildScheduleCreatePayload(ownerId, input, serverTimestamp());

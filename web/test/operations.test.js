@@ -38,6 +38,7 @@ import {
   buildMemberRoleUpdatePayload,
   buildMessengerSummaryText,
   buildMultipleOrdersCreatePayloads,
+  buildMultipleSchedulesCreatePayloads,
   buildOrderBatchDispatchSeedRows,
   buildOrderCreatePayload,
   buildOrderUpdatePayload,
@@ -1439,3 +1440,44 @@ test("buildMultipleOrdersCreatePayloads preserves base code for 1 item and suffi
   assert.equal(multi.orders[1].rushOrder, true);
 });
 
+test("buildMultipleSchedulesCreatePayloads queues multiple feed product runs with sections and linked orders", () => {
+  const ts = "SERVER_TS";
+  const result = buildMultipleSchedulesCreatePayloads(
+    "uid_1",
+    {
+      scheduledDate: "2026-12-09",
+      priority: "Urgent"
+    },
+    [
+      {
+        productName: "BALANOK CORN",
+        section: "SAN ROQUE",
+        targetBags: 80,
+        bagWeightKg: 50,
+        lineRemarks: "GRINDING /MIXING",
+        linkedOrderId: "ord_1",
+        linkedOrderCode: "ORD-101",
+        linkedOrderIds: ["ord_1"],
+        linkedOrderCodes: ["ORD-101"]
+      },
+      {
+        productName: "BARAKO 2000",
+        section: "PANDACAQUI",
+        targetBags: 50,
+        bagWeightKg: 50,
+        lineRemarks: "PELLETING"
+      }
+    ],
+    ts
+  );
+
+  assert.equal(result.schedules.length, 2);
+  assert.equal(result.totalBags, 130);
+  assert.equal(result.totalExpectedWeightKg, 6500);
+  assert.equal(result.schedules[0].section, "SAN ROQUE");
+  assert.equal(result.schedules[0].priority, "Urgent");
+  assert.equal(result.schedules[0].linkedOrderId, "ord_1");
+  assert.deepEqual(result.schedules[0].linkedOrderCodes, ["ORD-101"]);
+  assert.equal(result.schedules[1].section, "PANDACAQUI");
+  assert.equal(result.schedules[1].lineRemarks, "PELLETING");
+});

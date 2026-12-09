@@ -24,7 +24,7 @@ import {
   resolveRole,
   summarizeSelectedOrders,
   todayIsoDate
-} from "./operations.js?v=20261209a";
+} from "./operations.js?v=20261209b";
 
 function buildProductSectionMap(skus = []) {
   const map = new Map();

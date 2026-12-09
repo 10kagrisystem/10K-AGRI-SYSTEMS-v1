@@ -1903,6 +1903,53 @@ export function buildScheduleCreatePayload(uid, input, serverTimestampValue) {
   };
 }
 
+export function buildMultipleSchedulesCreatePayloads(uid, baseInput = {}, items = [], serverTimestampValue) {
+  const cleanItems = (Array.isArray(items) ? items : [])
+    .map((item) => ({
+      section: PLANT_SECTIONS.includes(item?.section)
+        ? item.section
+        : PLANT_SECTIONS.includes(baseInput.section)
+        ? baseInput.section
+        : PLANT_SECTIONS[0],
+      productName: String(item?.productName || "").trim().slice(0, 120),
+      targetBags: Math.round(Number(item?.targetBags || 0)),
+      bagWeightKg: Number(item?.bagWeightKg || 0),
+      lineRemarks: String(item?.lineRemarks || baseInput.lineRemarks || "MIXING/CONVEYOR").trim().slice(0, 120) || "MIXING/CONVEYOR",
+      linkedOrderId: String(item?.linkedOrderId ?? baseInput.linkedOrderId ?? "").trim().slice(0, 128),
+      linkedOrderCode: String(item?.linkedOrderCode ?? baseInput.linkedOrderCode ?? "").trim().slice(0, 40),
+      linkedOrderIds: Array.isArray(item?.linkedOrderIds)
+        ? item.linkedOrderIds
+        : Array.isArray(baseInput.linkedOrderIds)
+        ? baseInput.linkedOrderIds
+        : [],
+      linkedOrderCodes: Array.isArray(item?.linkedOrderCodes)
+        ? item.linkedOrderCodes
+        : Array.isArray(baseInput.linkedOrderCodes)
+        ? baseInput.linkedOrderCodes
+        : []
+    }))
+    .filter((item) => item.productName && item.targetBags >= 1 && item.bagWeightKg >= 0.1);
+
+  const schedules = cleanItems.map((item) =>
+    buildScheduleCreatePayload(
+      uid,
+      {
+        scheduledDate: baseInput.scheduledDate,
+        priority: baseInput.priority,
+        status: baseInput.status || "Scheduled",
+        ...item
+      },
+      serverTimestampValue
+    )
+  );
+
+  const totalBags = schedules.reduce((acc, s) => acc + Number(s.targetBags || 0), 0);
+  const totalExpectedWeightKg = Number(
+    schedules.reduce((acc, s) => acc + Number(s.expectedWeightKg || 0), 0).toFixed(2)
+  );
+  return { schedules, totalBags, totalExpectedWeightKg };
+}
+
 export function buildScheduleUpdatePayload(input, serverTimestampValue) {
   const bags = Math.max(1, Math.round(Number(input.targetBags || 1)));
   const bagWeightKg = Math.max(0.1, Number(input.bagWeightKg || 25));

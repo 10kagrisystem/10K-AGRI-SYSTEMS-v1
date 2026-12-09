@@ -24,13 +24,13 @@ import {
   inferMovementTag,
   parseBulkSkuCsv,
   todayIsoDate
-} from "./operations.js?v=20261209a";
+} from "./operations.js?v=20261209b";
 import {
   canvasToBlob,
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261209a";
+} from "./snapshot.js?v=20261209b";
 
 export function escapeAttr(value) {
   return String(value ?? "")
@@ -1844,8 +1844,118 @@ export function openScheduleModal(state, { schedule = null, prefillSku = null, p
     linkedOrderCode: prefillOrder?.orderCode || ""
   };
 
+  if (isEdit) {
+    openModal(
+      `Edit Schedule • ${s.productName}`,
+      `
+        <form id="schedule-form" class="form-grid">
+          <div class="form-row-2">
+            <div class="form-field">
+              <label>Scheduled Date</label>
+              <input name="scheduledDate" type="date" value="${escapeAttr(s.scheduledDate)}" required />
+            </div>
+            <div class="form-field">
+              <label>Plant Section</label>
+              <select name="section" disabled>
+                ${PLANT_SECTIONS.map((sec) => `<option value="${escapeAttr(sec)}" ${sec === s.section ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
+              </select>
+            </div>
+          </div>
+          <div class="form-field">
+            <label>Feed Product (SKU)</label>
+            ${renderSkuSearchField({ idPrefix: "schedule", skus: state.skus, selectedProduct: s.productName, disabled: true })}
+          </div>
+          <div class="form-row-2">
+            <div class="form-field">
+              <label>Target Bags</label>
+              <input name="targetBags" type="number" min="1" value="${escapeAttr(s.targetBags)}" required />
+            </div>
+            <div class="form-field">
+              <label>Bag Weight (kg)</label>
+              <input name="bagWeightKg" type="number" step="0.1" min="0.1" value="${escapeAttr(s.bagWeightKg)}" required />
+            </div>
+          </div>
+          <div class="form-row-2">
+            <div class="form-field">
+              <label>Priority</label>
+              <select name="priority">
+                ${SCHEDULE_PRIORITIES.map((p) => `<option value="${escapeAttr(p)}" ${p === s.priority ? "selected" : ""}>${escapeAttr(p)}</option>`).join("")}
+              </select>
+            </div>
+            <div class="form-field">
+              <label>Line Remarks</label>
+              <input name="lineRemarks" value="${escapeAttr(s.lineRemarks)}" list="sched-remarks-dl" required />
+              <datalist id="sched-remarks-dl">${LINE_REMARKS_OPTIONS.map((r) => `<option value="${escapeAttr(r)}"></option>`).join("")}</datalist>
+            </div>
+          </div>
+          <div class="form-field">
+            <label>Link Open Order (optional)</label>
+            <select name="linkedOrderId">
+              <option value="">None / Stock Build</option>
+              ${openOrders
+                .map(
+                  (o) => `<option value="${escapeAttr(o.id)}" ${o.id === s.linkedOrderId ? "selected" : ""}>${escapeAttr(o.orderCode)} • ${escapeAttr(o.customer)} (${escapeAttr(o.productName)})</option>`
+                )
+                .join("")}
+            </select>
+          </div>
+          <button type="submit" class="btn btn-primary">Save Schedule Changes</button>
+        </form>
+      `,
+      (root) => {
+        const form = root.querySelector("#schedule-form");
+        form.onsubmit = async (e) => {
+          e.preventDefault();
+          const linked = openOrders.find((o) => o.id === form.linkedOrderId.value);
+          await actions.saveSchedule(schedule, {
+            scheduledDate: form.scheduledDate.value,
+            section: form.section.value,
+            productName: form.productName.value,
+            targetBags: form.targetBags.value,
+            bagWeightKg: form.bagWeightKg.value,
+            priority: form.priority.value,
+            lineRemarks: form.lineRemarks.value,
+            status: schedule?.status || "Scheduled",
+            linkedOrderId: linked?.id || "",
+            linkedOrderCode: linked?.orderCode || "",
+            linkedOrderIds: linked ? [linked.id] : [],
+            linkedOrderCodes: linked ? [linked.orderCode] : []
+          });
+        };
+      }
+    );
+    return;
+  }
+
+  const summaries = computeSkuSummaries({
+    skus: state.skus,
+    orders: state.orders,
+    batches: state.batches,
+    dispatches: state.dispatches,
+    reprocessItems: state.reprocessItems
+  });
+  const summaryByProduct = new Map(
+    summaries.map((item) => [String(item.sku?.productName || "").toLowerCase(), item])
+  );
+  const sortedSkus = [...state.skus].sort((a, b) =>
+    String(a.productName || "").localeCompare(String(b.productName || ""))
+  );
+  const initialPlantFilter = prefillSku?.section || (prefillOrder && skuObj?.section) || "ALL";
+  const selectedRuns = s.productName
+    ? [
+        {
+          productName: s.productName,
+          section: s.section || PLANT_SECTIONS[0],
+          targetBags: Number(s.targetBags || 80),
+          bagWeightKg: Number(s.bagWeightKg || 25),
+          lineRemarks: s.lineRemarks || LINE_REMARKS_OPTIONS[0],
+          linkedOrderId: s.linkedOrderId || ""
+        }
+      ]
+    : [];
+
   openModal(
-    isEdit ? `Edit Schedule • ${s.productName}` : "Schedule Milling Run",
+    "Schedule Milling Run",
     `
       <form id="schedule-form" class="form-grid">
         <div class="form-row-2">
@@ -1854,82 +1964,365 @@ export function openScheduleModal(state, { schedule = null, prefillSku = null, p
             <input name="scheduledDate" type="date" value="${escapeAttr(s.scheduledDate)}" required />
           </div>
           <div class="form-field">
-            <label>Plant Section</label>
-            <select name="section" ${isEdit ? "disabled" : ""}>
-              ${PLANT_SECTIONS.map((sec) => `<option value="${escapeAttr(sec)}" ${sec === s.section ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
-            </select>
-          </div>
-        </div>
-        <div class="form-field">
-          <label>Feed Product (SKU)</label>
-          ${renderSkuSearchField({ idPrefix: "schedule", skus: state.skus, selectedProduct: s.productName, disabled: isEdit })}
-        </div>
-        <div class="form-row-2">
-          <div class="form-field">
-            <label>Target Bags</label>
-            <input name="targetBags" type="number" min="1" value="${escapeAttr(s.targetBags)}" required />
-          </div>
-          <div class="form-field">
-            <label>Bag Weight (kg)</label>
-            <input name="bagWeightKg" type="number" step="0.1" min="0.1" value="${escapeAttr(s.bagWeightKg)}" required />
-          </div>
-        </div>
-        <div class="form-row-2">
-          <div class="form-field">
             <label>Priority</label>
             <select name="priority">
               ${SCHEDULE_PRIORITIES.map((p) => `<option value="${escapeAttr(p)}" ${p === s.priority ? "selected" : ""}>${escapeAttr(p)}</option>`).join("")}
             </select>
           </div>
-          <div class="form-field">
-            <label>Line Remarks</label>
-            <input name="lineRemarks" value="${escapeAttr(s.lineRemarks)}" list="sched-remarks-dl" required />
-            <datalist id="sched-remarks-dl">${LINE_REMARKS_OPTIONS.map((r) => `<option value="${escapeAttr(r)}"></option>`).join("")}</datalist>
+        </div>
+
+        <div class="form-field">
+          <div class="order-sku-header">
+            <label>Feed Product (SKU) — Select 1 or Multiple</label>
+            <span id="sched-multi-count-badge" class="sku-match-count">${selectedRuns.length} selected</span>
+          </div>
+          <div class="order-multi-picker-box">
+            <div class="order-multi-toolbar">
+              <input type="search" id="sched-sku-filter-input" placeholder="Search feed product or plant..." autocomplete="off" />
+              <select id="sched-sku-plant-filter" aria-label="Filter SKUs by plant section">
+                <option value="ALL">All Plants</option>
+                ${PLANT_SECTIONS.map((sec) => `<option value="${escapeAttr(sec)}" ${sec === initialPlantFilter ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
+              </select>
+              <button type="button" id="sched-sku-select-visible-btn" class="btn btn-sm">Select Visible</button>
+              <button type="button" id="sched-sku-clear-btn" class="btn btn-sm">Clear</button>
+            </div>
+            <div id="sched-sku-checklist" class="bom-picker-list order-sku-checklist"></div>
           </div>
         </div>
+
         <div class="form-field">
-          <label>Link Open Order (optional)</label>
-          <select name="linkedOrderId">
-            <option value="">None / Stock Build</option>
-            ${openOrders
-              .map(
-                (o) => `<option value="${escapeAttr(o.id)}" ${o.id === s.linkedOrderId ? "selected" : ""}>${escapeAttr(o.orderCode)} • ${escapeAttr(o.customer)} (${escapeAttr(o.productName)})</option>`
-              )
-              .join("")}
-          </select>
+          <div class="order-sku-header">
+            <label>Selected Products to Schedule</label>
+            <span id="sched-multi-runs-hint" class="sku-res-meta">Each checked product queues a milling run</span>
+          </div>
+          <div id="sched-selected-items-wrap" class="orders-bulk-table-wrap order-selected-items-wrap"></div>
+          <div id="sched-multi-total-bar" class="order-multi-total-bar"></div>
         </div>
-        <button type="submit" class="btn btn-primary">${isEdit ? "Save Schedule Changes" : "Queue Milling Run"}</button>
+
+        <datalist id="sched-remarks-dl">${LINE_REMARKS_OPTIONS.map((r) => `<option value="${escapeAttr(r)}"></option>`).join("")}</datalist>
+        <button type="submit" id="sched-submit-btn" class="btn btn-primary">Queue Milling Run</button>
       </form>
     `,
     (root) => {
+      root.querySelector(".modal")?.classList.add("modal-wide");
       const form = root.querySelector("#schedule-form");
-      if (!isEdit) {
-        form.productName.onchange = () => {
-          const sku = state.skus.find((x) => x.productName === form.productName.value);
-          if (sku) {
-            form.section.value = sku.section;
-            form.bagWeightKg.value = sku.standardBagWeightKg;
-            if (sku.defaultRemarks) form.lineRemarks.value = sku.defaultRemarks;
-          }
-        };
-        wireSkuSearchField(root, "schedule", state.skus, form);
-      }
+      const filterInput = root.querySelector("#sched-sku-filter-input");
+      const plantFilterEl = root.querySelector("#sched-sku-plant-filter");
+      const selectVisibleBtn = root.querySelector("#sched-sku-select-visible-btn");
+      const clearBtn = root.querySelector("#sched-sku-clear-btn");
+      const checklistEl = root.querySelector("#sched-sku-checklist");
+      const selectedWrap = root.querySelector("#sched-selected-items-wrap");
+      const countBadge = root.querySelector("#sched-multi-count-badge");
+      const totalBarEl = root.querySelector("#sched-multi-total-bar");
+      const submitBtn = root.querySelector("#sched-submit-btn");
+
+      const getFilteredSkus = () => {
+        const q = String(filterInput?.value || "").trim().toLowerCase();
+        const plant = plantFilterEl?.value || "ALL";
+        return sortedSkus.filter((sku) => {
+          const matchesPlant = plant === "ALL" || sku.section === plant;
+          const matchesQuery =
+            !q ||
+            String(sku.productName || "").toLowerCase().includes(q) ||
+            String(sku.section || "").toLowerCase().includes(q);
+          return matchesPlant && matchesQuery;
+        });
+      };
+
+      const isSelected = (productName) =>
+        selectedRuns.some((item) => item.productName === productName);
+
+      const defaultBagsForSku = (sku) => {
+        if (prefillOrder && prefillOrder.productName === sku.productName) {
+          return Math.max(1, Math.round((prefillOrder.totalWeightKg - prefillOrder.dispatchedWeightKg) / (prefillOrder.bagWeightKg || sku.standardBagWeightKg || 25)));
+        }
+        const sum = summaryByProduct.get(String(sku.productName || "").toLowerCase());
+        const suggested = Math.round(Number(sum?.suggestedBags || 0));
+        return suggested > 0 ? suggested : 80;
+      };
+
+      const defaultLinkedOrderForSku = (sku) => {
+        if (prefillOrder && prefillOrder.productName === sku.productName) return prefillOrder.id;
+        return "";
+      };
+
+      const toggleProduct = (sku, forceState = null) => {
+        const idx = selectedRuns.findIndex((item) => item.productName === sku.productName);
+        const shouldAdd = forceState === null ? idx < 0 : Boolean(forceState);
+        if (shouldAdd && idx < 0) {
+          selectedRuns.push({
+            productName: sku.productName,
+            section: PLANT_SECTIONS.includes(sku.section) ? sku.section : PLANT_SECTIONS[0],
+            targetBags: defaultBagsForSku(sku),
+            bagWeightKg: Number(sku.standardBagWeightKg || 25),
+            lineRemarks: sku.defaultRemarks || LINE_REMARKS_OPTIONS[0],
+            linkedOrderId: defaultLinkedOrderForSku(sku)
+          });
+        } else if (!shouldAdd && idx >= 0) {
+          selectedRuns.splice(idx, 1);
+        }
+      };
+
+      const updateTotalsBanner = () => {
+        const count = selectedRuns.length;
+        const totalBags = selectedRuns.reduce(
+          (acc, item) => acc + Math.max(0, Math.round(Number(item.targetBags || 0))),
+          0
+        );
+        const totalKg = selectedRuns.reduce((acc, item) => {
+          const b = Math.max(0, Math.round(Number(item.targetBags || 0)));
+          const w = Math.max(0, Number(item.bagWeightKg || 0));
+          return acc + b * w;
+        }, 0);
+
+        if (countBadge) countBadge.textContent = `${count} selected`;
+
+        if (totalBarEl) {
+          totalBarEl.textContent =
+            count === 0
+              ? "Select at least 1 feed product above."
+              : `${count} feed product${count === 1 ? "" : "s"} • ${totalBags.toLocaleString()} total bags • ${formatKg(totalKg)} kg expected`;
+        }
+
+        if (submitBtn) {
+          submitBtn.disabled = count === 0;
+          submitBtn.textContent =
+            count === 0
+              ? "Select at least 1 product"
+              : count === 1
+              ? "Queue Milling Run"
+              : `Queue ${count} Milling Runs`;
+        }
+      };
+
+      const renderChecklist = () => {
+        const filtered = getFilteredSkus();
+        if (!filtered.length) {
+          checklistEl.innerHTML = `<div class="sku-search-empty">No matching feed products found.</div>`;
+          return;
+        }
+        checklistEl.innerHTML = filtered
+          .map((sku) => {
+            const checked = isSelected(sku.productName);
+            const sum = summaryByProduct.get(String(sku.productName || "").toLowerCase());
+            const availKg = Number(sum?.availableStockKg || 0);
+            const needBags = Math.round(Number(sum?.suggestedBags || 0));
+            const needHint = needBags > 0 ? ` • Need ${needBags} b` : "";
+            return `
+              <label class="bom-picker-item order-sku-check-row ${checked ? "is-checked" : ""}">
+                <span class="order-sku-check-main">
+                  <input type="checkbox" class="order-select-chk" data-sched-sku-toggle="${escapeAttr(sku.productName)}" ${checked ? "checked" : ""} />
+                  <span>
+                    <strong class="sku-res-name">${escapeAttr(sku.productName)}</strong>
+                    <span class="sku-res-meta">${escapeAttr(sku.section || "No Plant")} • ${Number(sku.standardBagWeightKg || 25)} kg/bag • Avail ${formatKg(availKg)} kg${escapeAttr(needHint)}</span>
+                  </span>
+                </span>
+              </label>
+            `;
+          })
+          .join("");
+
+        checklistEl.querySelectorAll("[data-sched-sku-toggle]").forEach((chk) => {
+          chk.onchange = () => {
+            const name = chk.dataset.schedSkuToggle;
+            const sku = sortedSkus.find((x) => x.productName === name);
+            if (!sku) return;
+            toggleProduct(sku, chk.checked);
+            renderChecklist();
+            renderSelectedRuns();
+            updateTotalsBanner();
+          };
+        });
+      };
+
+      const renderSelectedRuns = () => {
+        if (!selectedRuns.length) {
+          selectedWrap.innerHTML = `<div class="sku-search-empty" style="padding:10px 12px;">No feed products selected yet. Check one or more products above.</div>`;
+          updateTotalsBanner();
+          return;
+        }
+        selectedWrap.innerHTML = `
+          <table class="orders-bulk-table">
+            <thead>
+              <tr>
+                <th style="min-width:155px;">Feed Product (SKU)</th>
+                <th style="min-width:120px;">Plant Section</th>
+                <th style="width:86px;">Bags *</th>
+                <th style="width:86px;">Bag Wt *</th>
+                <th style="min-width:130px;">Line Remarks *</th>
+                <th style="min-width:165px;">Link Open Order</th>
+                <th style="width:40px;"></th>
+              </tr>
+            </thead>
+            <tbody>
+              ${selectedRuns
+                .map((run, idx) => {
+                  const matchingOrders = openOrders.filter(
+                    (o) => String(o.productName || "").toLowerCase() === String(run.productName || "").toLowerCase()
+                  );
+                  const otherOrders = openOrders.filter(
+                    (o) => String(o.productName || "").toLowerCase() !== String(run.productName || "").toLowerCase()
+                  );
+                  const orderedList = [...matchingOrders, ...otherOrders];
+                  return `
+                    <tr data-sched-run-idx="${idx}">
+                      <td>
+                        <strong>${escapeAttr(run.productName)}</strong>
+                        <div class="orders-bulk-sub" data-sched-totalkg="${idx}">${formatKg(Math.max(0, Math.round(Number(run.targetBags || 0))) * Math.max(0, Number(run.bagWeightKg || 0)))} kg</div>
+                      </td>
+                      <td>
+                        <select data-sched-section="${idx}">
+                          ${PLANT_SECTIONS.map((sec) => `<option value="${escapeAttr(sec)}" ${sec === run.section ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
+                        </select>
+                      </td>
+                      <td>
+                        <input type="number" min="1" step="1" data-sched-bags="${idx}" value="${escapeAttr(run.targetBags)}" required />
+                      </td>
+                      <td>
+                        <input type="number" min="0.1" step="0.1" data-sched-bagwt="${idx}" value="${escapeAttr(run.bagWeightKg)}" required />
+                      </td>
+                      <td>
+                        <input type="text" list="sched-remarks-dl" data-sched-remarks="${idx}" value="${escapeAttr(run.lineRemarks)}" required />
+                      </td>
+                      <td>
+                        <select data-sched-order="${idx}">
+                          <option value="">None / Stock Build</option>
+                          ${orderedList
+                            .map((o) => {
+                              const remKg = Math.max(0, Math.round(Number(o.totalWeightKg || 0) - Number(o.dispatchedWeightKg || 0)));
+                              return `<option value="${escapeAttr(o.id)}" ${o.id === run.linkedOrderId ? "selected" : ""}>${escapeAttr(o.orderCode)} • ${escapeAttr(o.customer)} (${remKg}kg)</option>`;
+                            })
+                            .join("")}
+                        </select>
+                      </td>
+                      <td style="text-align:center;">
+                        <button type="button" class="btn btn-danger btn-sm" data-sched-remove="${idx}" title="Remove ${escapeAttr(run.productName)}" aria-label="Remove ${escapeAttr(run.productName)}">×</button>
+                      </td>
+                    </tr>
+                  `;
+                })
+                .join("")}
+            </tbody>
+          </table>
+        `;
+
+        selectedWrap.querySelectorAll("[data-sched-section]").forEach((sel) => {
+          sel.onchange = () => {
+            const idx = Number(sel.dataset.schedSection);
+            if (selectedRuns[idx]) selectedRuns[idx].section = sel.value;
+          };
+        });
+
+        selectedWrap.querySelectorAll("[data-sched-bags]").forEach((inp) => {
+          inp.oninput = () => {
+            const idx = Number(inp.dataset.schedBags);
+            const run = selectedRuns[idx];
+            if (!run) return;
+            run.targetBags = Number(inp.value || 0);
+            const cell = selectedWrap.querySelector(`[data-sched-totalkg="${idx}"]`);
+            if (cell) {
+              const kg = Math.max(0, Math.round(run.targetBags || 0)) * Math.max(0, Number(run.bagWeightKg || 0));
+              cell.textContent = `${formatKg(kg)} kg`;
+            }
+            updateTotalsBanner();
+          };
+        });
+
+        selectedWrap.querySelectorAll("[data-sched-bagwt]").forEach((inp) => {
+          inp.oninput = () => {
+            const idx = Number(inp.dataset.schedBagwt);
+            const run = selectedRuns[idx];
+            if (!run) return;
+            run.bagWeightKg = Number(inp.value || 0);
+            const cell = selectedWrap.querySelector(`[data-sched-totalkg="${idx}"]`);
+            if (cell) {
+              const kg = Math.max(0, Math.round(run.targetBags || 0)) * Math.max(0, Number(run.bagWeightKg || 0));
+              cell.textContent = `${formatKg(kg)} kg`;
+            }
+            updateTotalsBanner();
+          };
+        });
+
+        selectedWrap.querySelectorAll("[data-sched-remarks]").forEach((inp) => {
+          inp.oninput = () => {
+            const idx = Number(inp.dataset.schedRemarks);
+            if (selectedRuns[idx]) selectedRuns[idx].lineRemarks = inp.value;
+          };
+        });
+
+        selectedWrap.querySelectorAll("[data-sched-order]").forEach((sel) => {
+          sel.onchange = () => {
+            const idx = Number(sel.dataset.schedOrder);
+            if (selectedRuns[idx]) selectedRuns[idx].linkedOrderId = sel.value;
+          };
+        });
+
+        selectedWrap.querySelectorAll("[data-sched-remove]").forEach((btn) => {
+          btn.onclick = () => {
+            const idx = Number(btn.dataset.schedRemove);
+            if (idx >= 0 && idx < selectedRuns.length) {
+              selectedRuns.splice(idx, 1);
+              renderChecklist();
+              renderSelectedRuns();
+              updateTotalsBanner();
+            }
+          };
+        });
+
+        updateTotalsBanner();
+      };
+
+      filterInput.oninput = renderChecklist;
+      plantFilterEl.onchange = renderChecklist;
+
+      selectVisibleBtn.onclick = () => {
+        getFilteredSkus().forEach((sku) => toggleProduct(sku, true));
+        renderChecklist();
+        renderSelectedRuns();
+        updateTotalsBanner();
+      };
+
+      clearBtn.onclick = () => {
+        selectedRuns.length = 0;
+        renderChecklist();
+        renderSelectedRuns();
+        updateTotalsBanner();
+      };
+
+      renderChecklist();
+      renderSelectedRuns();
+
       form.onsubmit = async (e) => {
         e.preventDefault();
-        const linked = openOrders.find((o) => o.id === form.linkedOrderId.value);
-        await actions.saveSchedule(schedule, {
+        if (!selectedRuns.length) {
+          actions?.showToast?.("Select at least one feed product (SKU).");
+          return;
+        }
+        const invalidRun = selectedRuns.find(
+          (run) => Math.round(Number(run.targetBags || 0)) < 1 || Number(run.bagWeightKg || 0) < 0.1
+        );
+        if (invalidRun) {
+          actions?.showToast?.(`Enter valid target bags and bag weight for ${invalidRun.productName}.`);
+          return;
+        }
+        await actions.saveSchedule(null, {
           scheduledDate: form.scheduledDate.value,
-          section: form.section.value,
-          productName: form.productName.value,
-          targetBags: form.targetBags.value,
-          bagWeightKg: form.bagWeightKg.value,
           priority: form.priority.value,
-          lineRemarks: form.lineRemarks.value,
-          status: schedule?.status || "Scheduled",
-          linkedOrderId: linked?.id || "",
-          linkedOrderCode: linked?.orderCode || "",
-          linkedOrderIds: linked ? [linked.id] : [],
-          linkedOrderCodes: linked ? [linked.orderCode] : []
+          status: "Scheduled",
+          items: selectedRuns.map((run) => {
+            const linked = openOrders.find((o) => o.id === run.linkedOrderId);
+            return {
+              section: run.section,
+              productName: run.productName,
+              targetBags: Math.round(Number(run.targetBags || 1)),
+              bagWeightKg: Number(run.bagWeightKg || 25),
+              lineRemarks: String(run.lineRemarks || "").trim() || LINE_REMARKS_OPTIONS[0],
+              linkedOrderId: linked?.id || "",
+              linkedOrderCode: linked?.orderCode || "",
+              linkedOrderIds: linked ? [linked.id] : [],
+              linkedOrderCodes: linked ? [linked.orderCode] : []
+            };
+          })
         });
       };
     }
