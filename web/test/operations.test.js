@@ -37,6 +37,7 @@ import {
   buildMailtoUrl,
   buildMemberRoleUpdatePayload,
   buildMessengerSummaryText,
+  buildMultipleOrdersCreatePayloads,
   buildOrderBatchDispatchSeedRows,
   buildOrderCreatePayload,
   buildOrderUpdatePayload,
@@ -1385,4 +1386,56 @@ test("buildOrderBatchDispatchSeedRows filters active orders and numbers DR refs"
   assert.equal(twoRows[1].drReference, "DR-9901-2");
 });
 
+test("buildMultipleOrdersCreatePayloads preserves base code for 1 item and suffixes multiple items", () => {
+  const ts = "SERVER_TS";
+  const single = buildMultipleOrdersCreatePayloads(
+    "uid_1",
+    {
+      orderCode: "ORD-500",
+      customer: "Bulacan Farm Supply",
+      orderDate: "2026-12-09",
+      dueDate: "2026-12-10",
+      priority: false,
+      rushOrder: false
+    },
+    [{ productName: "BALANOK CORN", orderedBags: 40, bagWeightKg: 50 }],
+    ts
+  );
+  assert.equal(single.orders.length, 1);
+  assert.equal(single.orders[0].orderCode, "ORD-500");
+  assert.equal(single.orders[0].totalWeightKg, 2000);
+  assert.equal(single.totalBags, 40);
+  assert.equal(single.grandTotalKg, 2000);
+
+  const multi = buildMultipleOrdersCreatePayloads(
+    "uid_1",
+    {
+      orderCode: "ORD-500",
+      customer: "Bulacan Farm Supply",
+      orderDate: "2026-12-09",
+      dueDate: "2026-12-10",
+      priority: true,
+      rushOrder: true
+    },
+    [
+      { productName: "BALANOK CORN", orderedBags: 40, bagWeightKg: 50 },
+      { productName: "BARAKO 2000", orderedBags: 60, bagWeightKg: 50 },
+      { productName: "DUCK LAYER PELLET", orderedBags: 20, bagWeightKg: 25 }
+    ],
+    ts
+  );
+  assert.equal(multi.orders.length, 3);
+  assert.deepEqual(
+    multi.orders.map((o) => o.orderCode),
+    ["ORD-500-1", "ORD-500-2", "ORD-500-3"]
+  );
+  assert.deepEqual(
+    multi.orders.map((o) => o.productName),
+    ["BALANOK CORN", "BARAKO 2000", "DUCK LAYER PELLET"]
+  );
+  assert.equal(multi.totalBags, 120);
+  assert.equal(multi.grandTotalKg, 5500);
+  assert.equal(multi.orders[0].priority, true);
+  assert.equal(multi.orders[1].rushOrder, true);
+});
 

@@ -1728,6 +1728,44 @@ export function buildOrderCreatePayload(uid, input, serverTimestampValue) {
   };
 }
 
+export function buildMultipleOrdersCreatePayloads(uid, baseInput = {}, items = [], serverTimestampValue) {
+  const baseCode = String(baseInput.orderCode || `ORD-${Date.now().toString().slice(-6)}`).trim().slice(0, 40);
+  const cleanCustomer = String(baseInput.customer || "").trim().slice(0, 120);
+  const cleanItems = (Array.isArray(items) ? items : [])
+    .map((item) => ({
+      productName: String(item?.productName || "").trim().slice(0, 120),
+      orderedBags: Math.round(Number(item?.orderedBags || 0)),
+      bagWeightKg: Number(item?.bagWeightKg || 0)
+    }))
+    .filter((item) => item.productName && item.orderedBags >= 1 && item.bagWeightKg >= 0.1);
+
+  const orders = cleanItems.map((item, idx) => {
+    const itemCode =
+      cleanItems.length === 1
+        ? baseCode
+        : (() => {
+            const suffix = `-${idx + 1}`;
+            return `${baseCode.slice(0, Math.max(1, 40 - suffix.length))}${suffix}`;
+          })();
+    return buildOrderCreatePayload(
+      uid,
+      {
+        ...baseInput,
+        orderCode: itemCode,
+        customer: cleanCustomer,
+        productName: item.productName,
+        orderedBags: item.orderedBags,
+        bagWeightKg: item.bagWeightKg
+      },
+      serverTimestampValue
+    );
+  });
+
+  const totalBags = orders.reduce((acc, o) => acc + Number(o.orderedBags || 0), 0);
+  const grandTotalKg = Number(orders.reduce((acc, o) => acc + Number(o.totalWeightKg || 0), 0).toFixed(2));
+  return { baseOrderCode: baseCode, orders, totalBags, grandTotalKg };
+}
+
 export function buildOrderUpdatePayload(input, existingDispatchedKg, serverTimestampValue) {
   const bags = Math.max(1, Math.round(Number(input.orderedBags || 1)));
   const bagWeightKg = Math.max(0.1, Number(input.bagWeightKg || 25));

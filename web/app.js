@@ -62,6 +62,7 @@ import {
   buildInviteRoleUpdatePayload,
   buildMemberRoleUpdatePayload,
   buildMessengerSummaryText,
+  buildMultipleOrdersCreatePayloads,
   buildOrderCreatePayload,
   buildOrderUpdatePayload,
   buildPlantReport,
@@ -107,12 +108,12 @@ import {
   resolvedDispatchStatus,
   summarizeSelectedOrders,
   todayIsoDate
-} from "./operations.js?v=20261208a";
+} from "./operations.js?v=20261209a";
 import {
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261208a";
+} from "./snapshot.js?v=20261209a";
 import {
   escapeHtml,
   formatNum,
@@ -132,7 +133,7 @@ import {
   renderScheduleTab,
   renderSummaryTab,
   renderTeamTab
-} from "./views.js?v=20261208a";
+} from "./views.js?v=20261209a";
 import {
   closeModal,
   openAdjustRawModal,
@@ -159,7 +160,7 @@ import {
   openSelectiveResetModal,
   openSkuModal,
   openSkuTemplateModal
-} from "./modals.js?v=20261208a";
+} from "./modals.js?v=20261209a";
 
 const firebaseApp = initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(firebaseApp);
@@ -2384,6 +2385,47 @@ const modalActions = {
         closeModal();
         showToast(`Updated order ${existingOrder.orderCode}.`);
         logBreadcrumb({ category: "Orders", action: "Updated Order", details: existingOrder.orderCode, entityRef: existingOrder.id, severity: "Success" });
+      } else if (Array.isArray(input?.items)) {
+        const { baseOrderCode, orders, grandTotalKg } = buildMultipleOrdersCreatePayloads(
+          ownerId,
+          input,
+          input.items,
+          serverTimestamp()
+        );
+        if (!orders.length) {
+          showToast("Select at least one valid feed product item.");
+          return;
+        }
+        if (orders.length === 1) {
+          const id = makeDocId("ord");
+          const payload = orders[0];
+          await setDoc(doc(db, "users", ownerId, "orders", id), payload);
+          closeModal();
+          showToast(`Saved order ${payload.orderCode}.`);
+          logBreadcrumb({
+            category: "Orders",
+            action: "Created Order",
+            details: `${payload.orderCode} • ${payload.customer}`,
+            entityRef: id,
+            severity: "Success"
+          });
+        } else {
+          const ops = orders.map((payload) => ({
+            type: "set",
+            ref: doc(db, "users", ownerId, "orders", makeDocId("ord")),
+            data: payload
+          }));
+          await commitOperationsInChunks(ops);
+          closeModal();
+          showToast(`Saved ${orders.length} order items under ${baseOrderCode} (${grandTotalKg.toLocaleString()} kg).`);
+          logBreadcrumb({
+            category: "Orders",
+            action: `Created ${orders.length} Order Items`,
+            details: `${baseOrderCode} • ${orders[0].customer} • ${grandTotalKg.toFixed(1)} kg total`,
+            entityRef: baseOrderCode,
+            severity: "Success"
+          });
+        }
       } else {
         const id = makeDocId("ord");
         const payload = buildOrderCreatePayload(ownerId, input, serverTimestamp());

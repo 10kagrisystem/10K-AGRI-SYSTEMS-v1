@@ -1860,4 +1860,70 @@ tbody tr.tr-selected:hover td {
   margin-top: 2px;
 }
 
+.order-sku-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.order-multi-picker-box {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.order-multi-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.order-multi-toolbar input[type="search"] {
+  flex: 1 1 180px;
+  min-width: 140px;
+}
+
+.order-multi-toolbar select {
+  flex: 0 1 150px;
+}
+
+.order-sku-checklist {
+  max-height: 165px;
+}
+
+.order-sku-check-row {
+  cursor: pointer;
+}
+
+.order-sku-check-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+}
+
+.order-sku-check-main > span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.order-selected-items-wrap {
+  max-height: 210px;
+}
+
+.order-multi-total-bar {
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--emerald-soft);
+  border: 1px solid #b8d8c7;
+  color: var(--emerald-dark);
+  font-size: 12px;
+  font-weight: 700;
+}
 

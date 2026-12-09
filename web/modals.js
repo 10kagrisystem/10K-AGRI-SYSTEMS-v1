@@ -24,13 +24,13 @@ import {
   inferMovementTag,
   parseBulkSkuCsv,
   todayIsoDate
-} from "./operations.js?v=20261208a";
+} from "./operations.js?v=20261209a";
 import {
   canvasToBlob,
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261208a";
+} from "./snapshot.js?v=20261209a";
 
 export function escapeAttr(value) {
   return String(value ?? "")
@@ -1179,14 +1179,106 @@ export function openOrderModal(state, existingOrder, actions) {
     rushOrder: false
   };
 
+  if (isEdit) {
+    openModal(
+      `Edit Order • ${o.orderCode}`,
+      `
+        <form id="order-form" class="form-grid">
+          <div class="form-row-2">
+            <div class="form-field">
+              <label>Order Code</label>
+              <input name="orderCode" value="${escapeAttr(o.orderCode)}" disabled />
+            </div>
+            <div class="form-field">
+              <label>Customer</label>
+              <input name="customer" value="${escapeAttr(o.customer)}" list="order-customer-dl" placeholder="e.g., Bulacan Farm Supply" required />
+              ${customerDatalist(state, "order-customer-dl")}
+            </div>
+          </div>
+          <div class="form-field">
+            <label>Feed Product (SKU)</label>
+            ${renderSkuSearchField({ idPrefix: "order", skus: state.skus, selectedProduct: o.productName, disabled: true })}
+          </div>
+          <div class="form-row-2">
+            <div class="form-field">
+              <label>Ordered Bags</label>
+              <input name="orderedBags" type="number" min="1" value="${escapeAttr(o.orderedBags)}" required />
+            </div>
+            <div class="form-field">
+              <label>Bag Weight (kg)</label>
+              <input name="bagWeightKg" type="number" step="0.1" min="0.1" value="${escapeAttr(o.bagWeightKg)}" required />
+            </div>
+          </div>
+          <div class="form-row-2">
+            <div class="form-field">
+              <label>Order Date</label>
+              <input name="orderDate" type="date" value="${escapeAttr(o.orderDate)}" disabled />
+            </div>
+            <div class="form-field">
+              <label>Due Date</label>
+              <input name="dueDate" type="date" value="${escapeAttr(o.dueDate)}" required />
+            </div>
+          </div>
+          <div style="display:flex; gap:14px; font-size:13px;">
+            <label><input type="checkbox" name="priority" ${o.priority ? "checked" : ""} /> Priority</label>
+            <label><input type="checkbox" name="rushOrder" ${o.rushOrder ? "checked" : ""} /> Rush Order</label>
+          </div>
+          <button type="submit" class="btn btn-primary">Save Order Changes</button>
+        </form>
+      `,
+      (root) => {
+        const form = root.querySelector("#order-form");
+        form.onsubmit = async (e) => {
+          e.preventDefault();
+          await actions.saveOrder(existingOrder, {
+            orderCode: form.orderCode.value,
+            customer: form.customer.value,
+            productName: form.productName.value,
+            orderedBags: form.orderedBags.value,
+            bagWeightKg: form.bagWeightKg.value,
+            orderDate: form.orderDate.value,
+            dueDate: form.dueDate.value,
+            priority: form.priority.checked,
+            rushOrder: form.rushOrder.checked
+          });
+        };
+      }
+    );
+    return;
+  }
+
+  const summaries = computeSkuSummaries({
+    skus: state.skus,
+    orders: state.orders,
+    batches: state.batches,
+    dispatches: state.dispatches,
+    reprocessItems: state.reprocessItems
+  });
+  const availByProduct = new Map(
+    summaries.map((s) => [String(s.sku?.productName || "").toLowerCase(), Number(s.availableStockKg || 0)])
+  );
+  const sortedSkus = [...state.skus].sort((a, b) =>
+    String(a.productName || "").localeCompare(String(b.productName || ""))
+  );
+  const selectedItems = o.productName
+    ? [
+        {
+          productName: o.productName,
+          section: state.skus.find((s) => s.productName === o.productName)?.section || "",
+          orderedBags: Number(o.orderedBags || 40),
+          bagWeightKg: Number(o.bagWeightKg || state.skus.find((s) => s.productName === o.productName)?.standardBagWeightKg || 25)
+        }
+      ]
+    : [];
+
   openModal(
-    isEdit ? `Edit Order • ${o.orderCode}` : "New Customer Order",
+    "New Customer Order",
     `
       <form id="order-form" class="form-grid">
         <div class="form-row-2">
           <div class="form-field">
             <label>Order Code</label>
-            <input name="orderCode" value="${escapeAttr(o.orderCode)}" ${isEdit ? "disabled" : "required"} />
+            <input name="orderCode" value="${escapeAttr(o.orderCode)}" maxlength="40" required />
           </div>
           <div class="form-field">
             <label>Customer</label>
@@ -1194,24 +1286,39 @@ export function openOrderModal(state, existingOrder, actions) {
             ${customerDatalist(state, "order-customer-dl")}
           </div>
         </div>
+
         <div class="form-field">
-          <label>Feed Product (SKU)</label>
-          ${renderSkuSearchField({ idPrefix: "order", skus: state.skus, selectedProduct: o.productName, disabled: isEdit })}
-        </div>
-        <div class="form-row-2">
-          <div class="form-field">
-            <label>Ordered Bags</label>
-            <input name="orderedBags" type="number" min="1" value="${escapeAttr(o.orderedBags)}" required />
+          <div class="order-sku-header">
+            <label>Feed Product (SKU) — Select 1 or Multiple</label>
+            <span id="order-multi-count-badge" class="sku-match-count">${selectedItems.length} selected</span>
           </div>
-          <div class="form-field">
-            <label>Bag Weight (kg)</label>
-            <input name="bagWeightKg" type="number" step="0.1" min="0.1" value="${escapeAttr(o.bagWeightKg)}" required />
+          <div class="order-multi-picker-box">
+            <div class="order-multi-toolbar">
+              <input type="search" id="order-sku-filter-input" placeholder="Search feed product or plant..." autocomplete="off" />
+              <select id="order-sku-plant-filter" aria-label="Filter SKUs by plant">
+                <option value="ALL">All Plants</option>
+                ${PLANT_SECTIONS.map((sec) => `<option value="${escapeAttr(sec)}">${escapeAttr(sec)}</option>`).join("")}
+              </select>
+              <button type="button" id="order-sku-select-visible-btn" class="btn btn-sm">Select Visible</button>
+              <button type="button" id="order-sku-clear-btn" class="btn btn-sm">Clear</button>
+            </div>
+            <div id="order-sku-checklist" class="bom-picker-list order-sku-checklist"></div>
           </div>
         </div>
+
+        <div class="form-field">
+          <div class="order-sku-header">
+            <label>Selected Products in This Order</label>
+            <span id="order-multi-code-preview" class="sku-res-meta"></span>
+          </div>
+          <div id="order-selected-items-wrap" class="orders-bulk-table-wrap order-selected-items-wrap"></div>
+          <div id="order-multi-total-bar" class="order-multi-total-bar"></div>
+        </div>
+
         <div class="form-row-2">
           <div class="form-field">
             <label>Order Date</label>
-            <input name="orderDate" type="date" value="${escapeAttr(o.orderDate)}" ${isEdit ? "disabled" : "required"} />
+            <input name="orderDate" type="date" value="${escapeAttr(o.orderDate)}" required />
           </div>
           <div class="form-field">
             <label>Due Date</label>
@@ -1222,30 +1329,283 @@ export function openOrderModal(state, existingOrder, actions) {
           <label><input type="checkbox" name="priority" ${o.priority ? "checked" : ""} /> Priority</label>
           <label><input type="checkbox" name="rushOrder" ${o.rushOrder ? "checked" : ""} /> Rush Order</label>
         </div>
-        <button type="submit" class="btn btn-primary">${isEdit ? "Save Order Changes" : "Save Order"}</button>
+        <button type="submit" id="order-submit-btn" class="btn btn-primary">Save Order</button>
       </form>
     `,
     (root) => {
+      root.querySelector(".modal")?.classList.add("modal-messenger");
       const form = root.querySelector("#order-form");
-      if (!isEdit) {
-        form.productName.onchange = () => {
-          const sku = state.skus.find((s) => s.productName === form.productName.value);
-          if (sku) form.bagWeightKg.value = sku.standardBagWeightKg;
-        };
-        wireSkuSearchField(root, "order", state.skus, form);
-      }
+      const filterInput = root.querySelector("#order-sku-filter-input");
+      const plantFilterEl = root.querySelector("#order-sku-plant-filter");
+      const selectVisibleBtn = root.querySelector("#order-sku-select-visible-btn");
+      const clearBtn = root.querySelector("#order-sku-clear-btn");
+      const checklistEl = root.querySelector("#order-sku-checklist");
+      const selectedWrap = root.querySelector("#order-selected-items-wrap");
+      const countBadge = root.querySelector("#order-multi-count-badge");
+      const codePreviewEl = root.querySelector("#order-multi-code-preview");
+      const totalBarEl = root.querySelector("#order-multi-total-bar");
+      const submitBtn = root.querySelector("#order-submit-btn");
+
+      const getFilteredSkus = () => {
+        const q = String(filterInput?.value || "").trim().toLowerCase();
+        const plant = plantFilterEl?.value || "ALL";
+        return sortedSkus.filter((sku) => {
+          const matchesPlant = plant === "ALL" || sku.section === plant;
+          const matchesQuery =
+            !q ||
+            String(sku.productName || "").toLowerCase().includes(q) ||
+            String(sku.section || "").toLowerCase().includes(q);
+          return matchesPlant && matchesQuery;
+        });
+      };
+
+      const isSelected = (productName) =>
+        selectedItems.some((item) => item.productName === productName);
+
+      const toggleProduct = (sku, forceState = null) => {
+        const idx = selectedItems.findIndex((item) => item.productName === sku.productName);
+        const shouldAdd = forceState === null ? idx < 0 : Boolean(forceState);
+        if (shouldAdd && idx < 0) {
+          selectedItems.push({
+            productName: sku.productName,
+            section: sku.section || "",
+            orderedBags: 40,
+            bagWeightKg: Number(sku.standardBagWeightKg || 25)
+          });
+        } else if (!shouldAdd && idx >= 0) {
+          selectedItems.splice(idx, 1);
+        }
+      };
+
+      const updateTotalsBanner = () => {
+        const count = selectedItems.length;
+        const totalBags = selectedItems.reduce(
+          (acc, item) => acc + Math.max(0, Math.round(Number(item.orderedBags || 0))),
+          0
+        );
+        const totalKg = selectedItems.reduce((acc, item) => {
+          const b = Math.max(0, Math.round(Number(item.orderedBags || 0)));
+          const w = Math.max(0, Number(item.bagWeightKg || 0));
+          return acc + b * w;
+        }, 0);
+
+        if (countBadge) countBadge.textContent = `${count} selected`;
+
+        const baseCode = String(form.orderCode.value || "ORD").trim().slice(0, 40) || "ORD";
+        if (codePreviewEl) {
+          if (count <= 1) {
+            codePreviewEl.textContent = count === 1 ? `Code: ${baseCode}` : "";
+          } else {
+            const firstSuffix = "-1";
+            const lastSuffix = `-${count}`;
+            const p1 = `${baseCode.slice(0, Math.max(1, 40 - firstSuffix.length))}${firstSuffix}`;
+            const pN = `${baseCode.slice(0, Math.max(1, 40 - lastSuffix.length))}${lastSuffix}`;
+            codePreviewEl.textContent = `Codes: ${p1} … ${pN}`;
+          }
+        }
+
+        if (totalBarEl) {
+          if (count === 0) {
+            totalBarEl.textContent = "Select at least 1 feed product above.";
+          } else {
+            totalBarEl.textContent = `${count} feed product${count === 1 ? "" : "s"} • ${totalBags.toLocaleString()} total bags • ${formatKg(totalKg)} kg`;
+          }
+        }
+
+        if (submitBtn) {
+          submitBtn.disabled = count === 0;
+          submitBtn.textContent =
+            count === 0
+              ? "Select at least 1 product"
+              : count === 1
+              ? "Save Order"
+              : `Save ${count} Orders`;
+        }
+      };
+
+      const renderChecklist = () => {
+        const filtered = getFilteredSkus();
+        if (!filtered.length) {
+          checklistEl.innerHTML = `<div class="sku-search-empty">No matching feed products found.</div>`;
+          return;
+        }
+        checklistEl.innerHTML = filtered
+          .map((sku) => {
+            const checked = isSelected(sku.productName);
+            const availKg = availByProduct.get(String(sku.productName || "").toLowerCase()) || 0;
+            return `
+              <label class="bom-picker-item order-sku-check-row ${checked ? "is-checked" : ""}">
+                <span class="order-sku-check-main">
+                  <input type="checkbox" class="order-select-chk" data-sku-toggle="${escapeAttr(sku.productName)}" ${checked ? "checked" : ""} />
+                  <span>
+                    <strong class="sku-res-name">${escapeAttr(sku.productName)}</strong>
+                    <span class="sku-res-meta">${escapeAttr(sku.section || "No Plant")} • ${Number(sku.standardBagWeightKg || 25)} kg/bag • Avail ${formatKg(availKg)} kg</span>
+                  </span>
+                </span>
+              </label>
+            `;
+          })
+          .join("");
+
+        checklistEl.querySelectorAll("[data-sku-toggle]").forEach((chk) => {
+          chk.onchange = () => {
+            const name = chk.dataset.skuToggle;
+            const sku = sortedSkus.find((s) => s.productName === name);
+            if (!sku) return;
+            toggleProduct(sku, chk.checked);
+            renderChecklist();
+            renderSelectedItems();
+            updateTotalsBanner();
+          };
+        });
+      };
+
+      const renderSelectedItems = () => {
+        if (!selectedItems.length) {
+          selectedWrap.innerHTML = `<div class="sku-search-empty" style="padding:10px 12px;">No feed products selected yet. Check one or more products above.</div>`;
+          updateTotalsBanner();
+          return;
+        }
+        selectedWrap.innerHTML = `
+          <table class="orders-bulk-table">
+            <thead>
+              <tr>
+                <th>Feed Product (SKU)</th>
+                <th style="width:96px;">Bags *</th>
+                <th style="width:98px;">Bag Wt (kg) *</th>
+                <th style="width:92px;">Total (kg)</th>
+                <th style="width:42px;"></th>
+              </tr>
+            </thead>
+            <tbody>
+              ${selectedItems
+                .map((item, idx) => {
+                  const rowKg = Math.max(0, Math.round(Number(item.orderedBags || 0))) * Math.max(0, Number(item.bagWeightKg || 0));
+                  return `
+                    <tr data-order-item-idx="${idx}">
+                      <td>
+                        <strong>${escapeAttr(item.productName)}</strong>
+                        <div class="orders-bulk-sub">${escapeAttr(item.section || "")}</div>
+                      </td>
+                      <td>
+                        <input type="number" min="1" step="1" data-item-bags="${idx}" value="${escapeAttr(item.orderedBags)}" required />
+                      </td>
+                      <td>
+                        <input type="number" min="0.1" step="0.1" data-item-bagwt="${idx}" value="${escapeAttr(item.bagWeightKg)}" required />
+                      </td>
+                      <td data-item-totalkg="${idx}"><strong>${formatKg(rowKg)}</strong></td>
+                      <td style="text-align:center;">
+                        <button type="button" class="btn btn-danger btn-sm" data-item-remove="${idx}" title="Remove ${escapeAttr(item.productName)}" aria-label="Remove ${escapeAttr(item.productName)}">×</button>
+                      </td>
+                    </tr>
+                  `;
+                })
+                .join("")}
+            </tbody>
+          </table>
+        `;
+
+        selectedWrap.querySelectorAll("[data-item-bags]").forEach((inp) => {
+          inp.oninput = () => {
+            const idx = Number(inp.dataset.itemBags);
+            const item = selectedItems[idx];
+            if (!item) return;
+            item.orderedBags = Number(inp.value || 0);
+            const cell = selectedWrap.querySelector(`[data-item-totalkg="${idx}"]`);
+            if (cell) {
+              const kg = Math.max(0, Math.round(item.orderedBags || 0)) * Math.max(0, Number(item.bagWeightKg || 0));
+              cell.innerHTML = `<strong>${formatKg(kg)}</strong>`;
+            }
+            updateTotalsBanner();
+          };
+        });
+
+        selectedWrap.querySelectorAll("[data-item-bagwt]").forEach((inp) => {
+          inp.oninput = () => {
+            const idx = Number(inp.dataset.itemBagwt);
+            const item = selectedItems[idx];
+            if (!item) return;
+            item.bagWeightKg = Number(inp.value || 0);
+            const cell = selectedWrap.querySelector(`[data-item-totalkg="${idx}"]`);
+            if (cell) {
+              const kg = Math.max(0, Math.round(item.orderedBags || 0)) * Math.max(0, Number(item.bagWeightKg || 0));
+              cell.innerHTML = `<strong>${formatKg(kg)}</strong>`;
+            }
+            updateTotalsBanner();
+          };
+        });
+
+        selectedWrap.querySelectorAll("[data-item-remove]").forEach((btn) => {
+          btn.onclick = () => {
+            const idx = Number(btn.dataset.itemRemove);
+            if (idx >= 0 && idx < selectedItems.length) {
+              selectedItems.splice(idx, 1);
+              renderChecklist();
+              renderSelectedItems();
+              updateTotalsBanner();
+            }
+          };
+        });
+
+        updateTotalsBanner();
+      };
+
+      filterInput.oninput = renderChecklist;
+      plantFilterEl.onchange = renderChecklist;
+      form.orderCode.oninput = updateTotalsBanner;
+
+      selectVisibleBtn.onclick = () => {
+        getFilteredSkus().forEach((sku) => toggleProduct(sku, true));
+        renderChecklist();
+        renderSelectedItems();
+        updateTotalsBanner();
+      };
+
+      clearBtn.onclick = () => {
+        selectedItems.length = 0;
+        renderChecklist();
+        renderSelectedItems();
+        updateTotalsBanner();
+      };
+
+      form.customer.onchange = () => {
+        const custLower = String(form.customer.value || "").trim().toLowerCase();
+        const matchedCustomer = state.customers.find(
+          (c) => String(c.name || "").trim().toLowerCase() === custLower
+        );
+        if (matchedCustomer && matchedCustomer.priority) {
+          form.priority.checked = true;
+        }
+      };
+
+      renderChecklist();
+      renderSelectedItems();
+
       form.onsubmit = async (e) => {
         e.preventDefault();
-        await actions.saveOrder(existingOrder, {
+        if (!selectedItems.length) {
+          actions?.showToast?.("Select at least one feed product (SKU).");
+          return;
+        }
+        const invalidItem = selectedItems.find(
+          (item) => Math.round(Number(item.orderedBags || 0)) < 1 || Number(item.bagWeightKg || 0) < 0.1
+        );
+        if (invalidItem) {
+          actions?.showToast?.(`Enter valid bags and bag weight for ${invalidItem.productName}.`);
+          return;
+        }
+        await actions.saveOrder(null, {
           orderCode: form.orderCode.value,
           customer: form.customer.value,
-          productName: form.productName.value,
-          orderedBags: form.orderedBags.value,
-          bagWeightKg: form.bagWeightKg.value,
           orderDate: form.orderDate.value,
           dueDate: form.dueDate.value,
           priority: form.priority.checked,
-          rushOrder: form.rushOrder.checked
+          rushOrder: form.rushOrder.checked,
+          items: selectedItems.map((item) => ({
+            productName: item.productName,
+            orderedBags: Math.round(Number(item.orderedBags || 1)),
+            bagWeightKg: Number(item.bagWeightKg || 25)
+          }))
         });
       };
     }
