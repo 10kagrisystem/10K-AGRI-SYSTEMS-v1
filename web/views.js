@@ -23,8 +23,9 @@ import {
   resolvedDispatchStatus,
   resolveRole,
   summarizeSelectedOrders,
+  summarizeSelectedSkus,
   todayIsoDate
-} from "./operations.js?v=20261209c";
+} from "./operations.js?v=20261213a";
 
 function buildProductSectionMap(skus = []) {
   const map = new Map();
@@ -401,6 +402,13 @@ export function renderInventoryTab(state, summaries, activeRole) {
     `;
   }
 
+  const selectedIds = state.selectedSkuIds instanceof Set ? state.selectedSkuIds : new Set();
+  const visibleSelectedCount = rows.filter((s) => selectedIds.has(s.sku.id)).length;
+  const allVisibleSelected = rows.length > 0 && visibleSelectedCount === rows.length;
+  const skuSelectionSummary = summarizeSelectedSkus(summaries, selectedIds);
+  const hasSkuSelection = skuSelectionSummary.totalCount > 0;
+  const hiddenSkuSelectedCount = Math.max(0, skuSelectionSummary.totalCount - visibleSelectedCount);
+
   return `
     ${topTabsHtml}
     <div class="card" style="display:grid; gap:12px;">
@@ -411,14 +419,14 @@ export function renderInventoryTab(state, summaries, activeRole) {
           <button type="button" id="inv-open-snapshot-btn" class="btn btn-sm">Snapshot</button>
           ${
             activeRole.canWriteOperations
-              ? `<button id="add-sku-btn" class="btn btn-primary btn-sm">+ Add SKU</button>
+              ? `<button id="add-sku-btn" type="button" class="btn btn-primary btn-sm">+ Add SKU</button>
                  <button id="add-multi-sku-btn" type="button" class="btn btn-sm">+ Add Multiple SKUs</button>
                  <button id="import-sku-csv-btn" type="button" class="btn btn-sm">Import CSV</button>
                  <button id="import-sku-xls-btn" type="button" class="btn btn-sm">Import XLS</button>
                  <button id="download-sku-template-btn" type="button" class="btn btn-sm" title="Download XLS/CSV template or copy template rows to clipboard">Download Template</button>`
               : ""
           }
-          <button id="export-csv-btn" class="btn btn-sm">Export CSV</button>
+          <button id="export-csv-btn" type="button" class="btn btn-sm">Export CSV</button>
           <button id="export-sku-xls-btn" type="button" class="btn btn-sm">Export XLS</button>
         </div>
       </div>
@@ -446,19 +454,62 @@ export function renderInventoryTab(state, summaries, activeRole) {
         <div class="sim-group">
           <label>Safety Buffer %:</label>
           <input id="inv-buffer-input" type="number" min="0" max="100" step="5" placeholder="Per SKU" value="${state.simBufferPct !== null ? state.simBufferPct : ""}" style="width:82px;" />
-          <button id="inv-reset-sim-btn" class="btn btn-sm">Reset</button>
+          <button id="inv-reset-sim-btn" type="button" class="btn btn-sm">Reset</button>
         </div>
       </div>
 
+      ${
+        activeRole.canWriteOperations
+          ? `<div class="orders-selection-bar no-print ${hasSkuSelection ? "has-selection" : ""}">
+              <div class="orders-selection-summary">
+                ${
+                  hasSkuSelection
+                    ? `<strong>${skuSelectionSummary.totalCount} SKU${skuSelectionSummary.totalCount === 1 ? "" : "s"} selected</strong>
+                       <span class="orders-selection-meta">${formatBags(skuSelectionSummary.totalBags)} bags (${formatNum(skuSelectionSummary.totalStockKg, 0)} kg)${hiddenSkuSelectedCount > 0 ? ` • ${hiddenSkuSelectedCount} outside current filter` : ""}</span>`
+                    : `<span class="orders-selection-meta">Select finished goods SKUs to bulk delete:</span>`
+                }
+                ${
+                  rows.length > 0 && !allVisibleSelected
+                    ? `<button type="button" id="inv-select-visible-btn" class="btn btn-sm">Select Visible (${rows.length})</button>`
+                    : ""
+                }
+                ${
+                  hasSkuSelection
+                    ? `<button type="button" id="inv-clear-selection-btn" class="btn btn-sm">Clear Selection</button>`
+                    : ""
+                }
+              </div>
+              ${
+                hasSkuSelection
+                  ? `<div class="orders-selection-actions">
+                      ${
+                        activeRole.canDeleteSkus
+                          ? `<button type="button" id="inv-bulk-delete-btn" class="btn btn-danger btn-sm">Delete Selected (${skuSelectionSummary.totalCount})</button>`
+                          : `<button type="button" id="inv-bulk-delete-locked-btn" class="btn btn-danger btn-sm btn-locked" title="Admin role required to delete SKUs">Delete Selected (Admin Only)</button>`
+                      }
+                    </div>`
+                  : ""
+              }
+            </div>`
+          : ""
+      }
+
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Product</th><th>Section</th><th>Available</th><th>Open Orders</th><th>Need to Mill</th><th>Cover</th><th>Status</th><th>Actions</th></tr></thead>
+          <thead><tr>${activeRole.canWriteOperations ? `<th class="col-select no-print"><input type="checkbox" id="inv-select-all" class="order-select-chk" ${allVisibleSelected ? "checked" : ""} ${rows.length ? "" : "disabled"} title="Select all visible SKUs" aria-label="Select all visible SKUs" /></th>` : ""}<th>Product</th><th>Section</th><th>Available</th><th>Open Orders</th><th>Need to Mill</th><th>Cover</th><th>Status</th><th class="col-actions-sticky">Actions</th></tr></thead>
           <tbody>
             ${
               rows.length
                 ? rows
                     .map(
-                      (s) => `<tr>
+                      (s) => {
+                        const isChecked = selectedIds.has(s.sku.id);
+                        return `<tr class="${isChecked ? "tr-selected" : ""}">
+                        ${
+                          activeRole.canWriteOperations
+                            ? `<td class="col-select no-print"><input type="checkbox" class="order-select-chk" data-select-sku="${escapeHtml(s.sku.id)}" ${isChecked ? "checked" : ""} aria-label="Select ${escapeHtml(s.sku.productName)}" /></td>`
+                            : ""
+                        }
                         <td><strong>${escapeHtml(s.sku.productName)}</strong><div style="font-size:11px;color:var(--muted)">${s.sku.standardBagWeightKg}kg/bag • Rec ${formatNum(s.avgRecoveryPct, 1)}%</div></td>
                         <td>${escapeHtml(s.sku.section)}</td>
                         <td><strong>${formatNum(s.availableBags, 1)} bags</strong><div style="font-size:11px;color:var(--muted)">${formatNum(s.availableStockKg, 0)} kg</div></td>
@@ -466,19 +517,26 @@ export function renderInventoryTab(state, summaries, activeRole) {
                         <td>${s.suggestedBags > 0 ? `${s.suggestedBags} bags (${formatNum(s.netProductionNeededKg, 0)} kg)` : "—"}</td>
                         <td>${Number.isFinite(s.daysOfCover) ? `${formatNum(s.daysOfCover, 1)} d` : "—"}</td>
                         <td>${statusPill(s.status)}</td>
-                        <td class="action-cell">
+                        <td class="action-cell col-actions-sticky">
                           ${
                             activeRole.canWriteOperations
-                              ? `<button class="btn btn-sm" data-quick-schedule-sku="${escapeHtml(s.sku.id)}">Schedule</button>
-                                 <button class="btn btn-sm" data-edit-sku="${escapeHtml(s.sku.id)}">Edit</button>`
+                              ? `<button type="button" class="btn btn-sm" data-quick-schedule-sku="${escapeHtml(s.sku.id)}">Schedule</button>
+                                 <button type="button" class="btn btn-sm" data-edit-sku="${escapeHtml(s.sku.id)}">Edit</button>`
                               : ""
                           }
-                          ${activeRole.canDeleteSkus ? `<button class="btn btn-danger btn-sm" data-delete-sku="${escapeHtml(s.sku.id)}">Delete</button>` : ""}
+                          ${
+                            activeRole.canDeleteSkus
+                              ? `<button type="button" class="btn btn-danger btn-sm" data-delete-sku="${escapeHtml(s.sku.id)}">Delete</button>`
+                              : activeRole.canWriteOperations
+                              ? `<button type="button" class="btn btn-danger btn-sm btn-locked" data-delete-sku-locked="${escapeHtml(s.sku.id)}" title="Admin role required to delete SKUs">Delete (Admin)</button>`
+                              : ""
+                          }
                         </td>
-                      </tr>`
+                      </tr>`;
+                      }
                     )
                     .join("")
-                : `<tr><td colspan="8" class="empty-state">No SKUs match the current filters.</td></tr>`
+                : `<tr><td colspan="${activeRole.canWriteOperations ? 9 : 8}" class="empty-state">No SKUs match the current filters.</td></tr>`
             }
           </tbody>
         </table>
@@ -1091,6 +1149,7 @@ export function renderMaterialsTab(state, activeRole) {
           <select id="raw-risk-select">
             ${["ALL", "Order Now", "Running Low", "Healthy"].map((r) => `<option value="${r}" ${state.rawRiskFilter === r ? "selected" : ""}>${r === "ALL" ? "All" : r}</option>`).join("")}
           </select>
+          <button id="raw-reset-sim-btn" type="button" class="btn btn-sm">Reset</button>
         </div>
       </div>
 
@@ -1231,6 +1290,7 @@ export function renderBomTab(state, activeRole) {
               .map((kg) => `<option value="${kg}" ${scaleOverrideKg === kg ? "selected" : ""}>${formatNum(kg, 0)} kg</option>`)
               .join("")}
           </select>
+          <button id="bom-reset-btn" type="button" class="btn btn-sm">Reset</button>
         </div>
       </div>
 
@@ -1790,7 +1850,8 @@ export function renderReportsTab(state, summaries, activeRole) {
             ${PLANT_SECTIONS.map((s) => `<option value="${s}" ${state.reportSectionFilter === s ? "selected" : ""}>${s}</option>`).join("")}
           </select>
         </div>
-        <button id="report-today-btn" class="btn btn-sm">Today Only</button>
+        <button id="report-today-btn" type="button" class="btn btn-sm">Today Only</button>
+        <button id="reports-reset-filters-btn" type="button" class="btn btn-sm">Reset Filters</button>
       </div>
 
       <div class="chip-row no-print">
@@ -1817,12 +1878,13 @@ export function renderReportsTab(state, summaries, activeRole) {
       <div class="section-head" style="margin-bottom:0;">
         <h3>JSON Backup &amp; Workspace Administration</h3>
         <div class="action-cell">
-          <button id="export-json-backup-btn" class="btn btn-sm">Download JSON Backup</button>
+          <button id="reports-reset-all-views-btn" type="button" class="btn btn-sm">Reset All View Filters</button>
+          <button id="export-json-backup-btn" type="button" class="btn btn-sm">Download JSON Backup</button>
           ${
             activeRole.canResetWorkspace
-              ? `<button id="restore-json-backup-btn" class="btn btn-sm">Restore JSON Backup</button>
-                 <button id="selective-reset-btn" class="btn btn-danger btn-sm">Selective Reset Data</button>`
-              : ""
+              ? `<button id="restore-json-backup-btn" type="button" class="btn btn-sm">Restore JSON Backup</button>
+                 <button id="selective-reset-btn" type="button" class="btn btn-danger btn-sm">Selective Reset Data</button>`
+              : `<button id="selective-reset-locked-btn" type="button" class="btn btn-danger btn-sm btn-locked" title="Admin role required to run Selective Data Reset">Selective Reset (Admin)</button>`
           }
         </div>
       </div>

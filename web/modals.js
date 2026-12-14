@@ -6,6 +6,7 @@ import {
   REPROCESS_STATUSES,
   RETURN_REASONS,
   SCHEDULE_PRIORITIES,
+  SELECTIVE_RESET_COLLECTION_OPTIONS,
   buildGmailWebComposeUrl,
   buildGroupedScheduleSeedsFromOrders,
   buildMailtoUrl,
@@ -24,14 +25,15 @@ import {
   inferMaterialSector,
   inferMovementTag,
   parseBulkSkuCsv,
-  todayIsoDate
-} from "./operations.js?v=20261209c";
+  todayIsoDate,
+  validateSelectiveResetInput
+} from "./operations.js?v=20261213a";
 import {
   canvasToBlob,
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261209c";
+} from "./snapshot.js?v=20261213a";
 
 export function escapeAttr(value) {
   return String(value ?? "")
@@ -115,21 +117,44 @@ export function openModal(title, bodyHtml, onMount) {
   }
 }
 
-export function openConfirmModal({ title, message, confirmLabel = "Confirm", danger = false, onConfirm }) {
+export function openConfirmModal({ title, message, confirmLabel = "Confirm", danger = false, onConfirm, onError = null }) {
   openModal(
     title,
     `
       <div style="font-size:13px; color:var(--ink); line-height:1.5;">${escapeAttr(message)}</div>
+      <div id="confirm-error" class="form-error hidden" role="alert"></div>
       <div style="display:flex; justify-content:flex-end; gap:8px;">
         <button id="confirm-cancel-btn" type="button" class="btn btn-sm">Cancel</button>
         <button id="confirm-ok-btn" type="button" class="btn ${danger ? "btn-danger" : "btn-primary"} btn-sm">${escapeAttr(confirmLabel)}</button>
       </div>
     `,
     (root) => {
-      root.querySelector("#confirm-cancel-btn").onclick = closeModal;
-      root.querySelector("#confirm-ok-btn").onclick = async () => {
-        closeModal();
-        await onConfirm();
+      const cancelBtn = root.querySelector("#confirm-cancel-btn");
+      const okBtn = root.querySelector("#confirm-ok-btn");
+      const errEl = root.querySelector("#confirm-error");
+      cancelBtn.onclick = closeModal;
+      okBtn.onclick = async () => {
+        if (errEl) {
+          errEl.textContent = "";
+          errEl.classList.add("hidden");
+        }
+        cancelBtn.disabled = true;
+        okBtn.disabled = true;
+        okBtn.textContent = "Working...";
+        try {
+          await onConfirm();
+          closeModal();
+        } catch (err) {
+          const msg = err?.message || "Action failed. Please try again.";
+          if (errEl) {
+            errEl.textContent = msg;
+            errEl.classList.remove("hidden");
+          }
+          cancelBtn.disabled = false;
+          okBtn.disabled = false;
+          okBtn.textContent = confirmLabel;
+          if (typeof onError === "function") onError(err);
+        }
       };
     }
   );
@@ -372,11 +397,28 @@ export function openSkuModal(state, existingSku, actions) {
             <datalist id="line-remarks-dl">${LINE_REMARKS_OPTIONS.map((r) => `<option value="${escapeAttr(r)}"></option>`).join("")}</datalist>
           </div>
         </div>
-        <button type="submit" class="btn btn-primary">${isEdit ? "Save SKU Changes" : "Create SKU"}</button>
+        <div class="modal-action-row">
+          ${
+            isEdit
+              ? `<button id="sku-modal-delete-btn" type="button" class="btn btn-danger ${actions?.canDeleteSkus ? "" : "btn-locked"}" title="${actions?.canDeleteSkus ? "Delete this SKU" : "Admin role required to delete SKUs"}">${actions?.canDeleteSkus ? "Delete SKU" : "Delete SKU (Admin)"}</button>`
+              : `<span></span>`
+          }
+          <button type="submit" class="btn btn-primary">${isEdit ? "Save SKU Changes" : "Create SKU"}</button>
+        </div>
       </form>
     `,
     (root) => {
       const form = root.querySelector("#sku-form");
+      const deleteBtn = root.querySelector("#sku-modal-delete-btn");
+      if (deleteBtn && isEdit) {
+        deleteBtn.onclick = () => {
+          if (!actions?.canDeleteSkus) {
+            actions?.showToast?.("Admin role is required to delete Finished Goods SKUs. Switch to your Admin workspace or ask an Admin.");
+            return;
+          }
+          actions?.deleteSku?.(existingSku);
+        };
+      }
       form.onsubmit = async (e) => {
         e.preventDefault();
         await actions.saveSku(existingSku, {
@@ -3897,48 +3939,122 @@ export function openRestoreJsonModal(actions) {
   );
 }
 
-export function openSelectiveResetModal(actions) {
-  const options = [
-    ["orders", "Customer Orders"],
-    ["dispatches", "Dispatched Deliveries"],
-    ["schedules", "Production Schedules"],
-    ["production_batches", "Production Batches"],
-    ["reprocess_items", "Reprocess Queue"],
-    ["customers", "Customer Directory"],
-    ["raw_materials", "Raw Materials"],
-    ["boms", "Feed BOM Formulas"],
-    ["breadcrumbs", "Activity History Logs"],
-    ["skus", "Finished Goods SKUs"]
-  ];
-
+export function openSelectiveResetModal(actions, counts = {}) {
   openModal(
-    "Selective Reset Workspace Data (Admin)",
+    "Reset Filters & Workspace Data (Admin)",
     `
-      <form id="reset-form" class="form-grid">
-        <div style="font-size:12px; color:var(--critical); font-weight:700;">
-          Warning: Checked collections will be permanently deleted from your active workspace!
+      <form id="reset-form" class="form-grid" novalidate>
+        <div class="orders-selection-bar" style="padding:10px 12px;">
+          <div>
+            <strong>Quick Reset (Safe)</strong>
+            <div class="orders-bulk-sub">Reset search text, plant/status filters, lookback days (14d), and simulator controls without deleting data.</div>
+          </div>
+          <button id="reset-view-filters-only-btn" type="button" class="btn btn-sm">Reset Filters &amp; Simulators</button>
         </div>
+
+        <div style="font-size:12px; color:var(--critical); font-weight:700;">
+          Permanent Data Reset (Admin): Checked collections will be permanently deleted from your active workspace!
+        </div>
+
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+          <span style="font-size:12px; color:var(--muted); font-weight:600;">Choose collections to clear:</span>
+          <div style="display:flex; gap:6px;">
+            <button id="reset-select-all-btn" type="button" class="btn btn-sm">Select All</button>
+            <button id="reset-clear-all-btn" type="button" class="btn btn-sm">Clear Selection</button>
+          </div>
+        </div>
+
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; font-size:13px;">
-          ${options
-            .map(([key, label]) => `<label><input type="checkbox" name="collections" value="${key}" /> ${escapeAttr(label)}</label>`)
-            .join("")}
+          ${SELECTIVE_RESET_COLLECTION_OPTIONS.map(({ key, label }) => {
+            const countVal = Number(counts?.[key]);
+            const countBadge = Number.isFinite(countVal) ? ` <span style="color:var(--muted);font-size:11px;">(${countVal})</span>` : "";
+            return `<label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" name="collections" value="${escapeAttr(key)}" /> <span>${escapeAttr(label)}${countBadge}</span></label>`;
+          }).join("")}
         </div>
         <div class="form-field">
-          <label>Type RESET to confirm</label>
-          <input name="confirmWord" placeholder="RESET" required />
+          <label for="reset-confirm-word-input">Type RESET to confirm deletion</label>
+          <input id="reset-confirm-word-input" name="confirmWord" placeholder="RESET" autocomplete="off" />
         </div>
-        <button type="submit" class="btn btn-danger">Permanently Delete Selected Data</button>
+        <div id="reset-form-error" class="form-error hidden" role="alert"></div>
+        <button id="reset-submit-btn" type="submit" class="btn btn-danger">Permanently Delete Selected Data</button>
       </form>
     `,
     (root) => {
       const form = root.querySelector("#reset-form");
+      const errEl = root.querySelector("#reset-form-error");
+      const submitBtn = root.querySelector("#reset-submit-btn");
+      const viewResetBtn = root.querySelector("#reset-view-filters-only-btn");
+      const selectAllBtn = root.querySelector("#reset-select-all-btn");
+      const clearAllBtn = root.querySelector("#reset-clear-all-btn");
+      const checkboxes = [...form.querySelectorAll('input[name="collections"]')];
+
+      const clearError = () => {
+        if (errEl) {
+          errEl.textContent = "";
+          errEl.classList.add("hidden");
+        }
+      };
+
+      if (viewResetBtn) {
+        viewResetBtn.onclick = () => {
+          actions?.resetViewFilters?.();
+        };
+      }
+      if (selectAllBtn) {
+        selectAllBtn.onclick = () => {
+          checkboxes.forEach((el) => {
+            el.checked = true;
+          });
+          clearError();
+        };
+      }
+      if (clearAllBtn) {
+        clearAllBtn.onclick = () => {
+          checkboxes.forEach((el) => {
+            el.checked = false;
+          });
+          clearError();
+        };
+      }
+
+      checkboxes.forEach((el) => {
+        el.onchange = clearError;
+      });
+      if (form.confirmWord) {
+        form.confirmWord.oninput = clearError;
+      }
+
       form.onsubmit = async (e) => {
         e.preventDefault();
-        if (form.confirmWord.value.trim().toUpperCase() !== "RESET") {
+        clearError();
+        const checkedCols = checkboxes.filter((el) => el.checked).map((el) => el.value);
+        const check = validateSelectiveResetInput({
+          collections: checkedCols,
+          confirmWord: form.confirmWord?.value || ""
+        });
+        if (!check.valid) {
+          if (errEl) {
+            errEl.textContent = check.error;
+            errEl.classList.remove("hidden");
+          }
+          actions?.showToast?.(check.error);
+          if (!check.collections.length) {
+            checkboxes[0]?.focus();
+          } else {
+            form.confirmWord?.focus();
+          }
           return;
         }
-        const selected = [...form.querySelectorAll('input[name="collections"]:checked')].map((el) => el.value);
-        await actions.runSelectiveReset(selected);
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Deleting selected data...";
+        try {
+          await actions.runSelectiveReset(check.collections);
+        } finally {
+          if (document.body.contains(submitBtn)) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = "Permanently Delete Selected Data";
+          }
+        }
       };
     }
   );

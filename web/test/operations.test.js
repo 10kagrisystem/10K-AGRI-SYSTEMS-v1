@@ -4,6 +4,7 @@ import {
   FIREBASE_CONFIG,
   FIRESTORE_DATABASE_ID,
   HOSTED_WEB_URL,
+  SELECTIVE_RESET_COLLECTION_OPTIONS,
   TOTAL_WORKSPACE_COLLECTIONS,
   WORKSPACE_ROLE_OPTIONS,
   answerLocalAgriBotQuestion,
@@ -12,6 +13,7 @@ import {
   availableSummarySections,
   buildFinishedGoodsSnapshotPayload,
   buildLocalAgriBotInsight,
+  buildResetViewStateDefaults,
   getWorkspaceSyncErrorSummary,
   isAppCheckOrAuthError,
   isCloudAiFallbackableError,
@@ -88,6 +90,8 @@ import {
   resolvePlantSectionInput,
   resolveWorkspaceSelection,
   summarizeSelectedOrders,
+  summarizeSelectedSkus,
+  validateSelectiveResetInput,
   wrapTextLines
 } from "../operations.js";
 
@@ -1496,3 +1500,76 @@ test("buildMultipleSchedulesCreatePayloads queues multiple feed product runs wit
   assert.equal(result.schedules[1].section, "PANDACAQUI");
   assert.equal(result.schedules[1].lineRemarks, "PELLETING");
 });
+
+test("validateSelectiveResetInput validates collections, daily_logs support, and RESET keyword case-insensitively", () => {
+  assert.ok(SELECTIVE_RESET_COLLECTION_OPTIONS.some((o) => o.key === "daily_logs"));
+  assert.ok(SELECTIVE_RESET_COLLECTION_OPTIONS.some((o) => o.key === "skus"));
+
+  const emptyCols = validateSelectiveResetInput({ collections: [], confirmWord: "RESET" });
+  assert.equal(emptyCols.valid, false);
+  assert.match(emptyCols.error, /Select at least one/);
+
+  const unknownOnly = validateSelectiveResetInput({ collections: ["nonexistent_col"], confirmWord: "RESET" });
+  assert.equal(unknownOnly.valid, false);
+
+  const wrongWord = validateSelectiveResetInput({ collections: ["orders"], confirmWord: "delete" });
+  assert.equal(wrongWord.valid, false);
+  assert.match(wrongWord.error, /Type RESET/);
+
+  const valid = validateSelectiveResetInput({
+    collections: ["orders", "daily_logs", "orders", "skus"],
+    confirmWord: "  reset "
+  });
+  assert.equal(valid.valid, true);
+  assert.equal(valid.error, "");
+  assert.deepEqual(valid.collections, ["orders", "daily_logs", "skus"]);
+});
+
+test("buildResetViewStateDefaults restores clean filter and simulator defaults", () => {
+  const defaults = buildResetViewStateDefaults({ today: "2026-12-13" });
+  assert.equal(defaults.searchText, "");
+  assert.equal(defaults.sectionFilter, "ALL");
+  assert.equal(defaults.dailySectionFilter, "ALL");
+  assert.equal(defaults.reportSectionFilter, "ALL");
+  assert.equal(defaults.inventoryStatusFilter, "ALL");
+  assert.equal(defaults.simLookbackDays, 14);
+  assert.equal(defaults.simBufferPct, null);
+  assert.equal(defaults.rawDemandMultiplier, 1.0);
+  assert.equal(defaults.rawIncludeScheduled, false);
+  assert.equal(defaults.rawLeadOverrideDays, null);
+  assert.equal(defaults.bomBatchScaleKg, null);
+  assert.equal(defaults.reportStartDate, "2026-12-13");
+  assert.equal(defaults.reportEndDate, "2026-12-13");
+  assert.ok(defaults.reportIncludedSections.length >= 5);
+});
+
+test("summarizeSelectedSkus aggregates selected Finished Goods SKU stock and bags", () => {
+  const summaries = [
+    {
+      sku: { id: "sku_1", productName: "BALANOK CORN", standardBagWeightKg: 50, openingStockKg: 2500 },
+      availableStockKg: 2500,
+      availableBags: 50,
+      status: "Healthy"
+    },
+    {
+      sku: { id: "sku_2", productName: "BARAKO 2000", standardBagWeightKg: 50, openingStockKg: 0 },
+      availableStockKg: 0,
+      availableBags: 0,
+      status: "Critical"
+    },
+    {
+      sku: { id: "sku_3", productName: "DUCK LAYER", standardBagWeightKg: 25, openingStockKg: 500 },
+      availableStockKg: 500,
+      availableBags: 20,
+      status: "Low Watch"
+    }
+  ];
+
+  const sum = summarizeSelectedSkus(summaries, new Set(["sku_1", "sku_2"]));
+  assert.equal(sum.totalCount, 2);
+  assert.equal(sum.totalStockKg, 2500);
+  assert.equal(sum.totalBags, 50);
+  assert.equal(sum.criticalCount, 1);
+  assert.deepEqual(sum.selectedSkus.map((s) => s.id), ["sku_1", "sku_2"]);
+});
+

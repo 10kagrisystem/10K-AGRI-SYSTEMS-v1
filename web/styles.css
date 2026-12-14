@@ -1966,4 +1966,49 @@ tbody tr.tr-selected:hover td {
   }
 }
 
+.form-error {
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--critical-soft);
+  border: 1px solid #f7c3be;
+  color: var(--critical);
+  font-size: 12px;
+  font-weight: 700;
+}
 
+.btn-locked {
+  opacity: 0.72;
+  border-style: dashed;
+}
+
+.modal-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+th.col-actions-sticky,
+td.col-actions-sticky {
+  position: sticky;
+  right: 0;
+  z-index: 2;
+  box-shadow: -4px 0 10px rgba(15, 23, 20, 0.05);
+}
+
+th.col-actions-sticky {
+  background: var(--surface-alt);
+}
+
+td.col-actions-sticky {
+  background: var(--surface);
+}
+
+tbody tr.tr-selected td.col-actions-sticky {
+  background: #edf7f1;
+}
+
+tbody tr.tr-selected:hover td.col-actions-sticky {
+  background: #e4f3ea;
+}

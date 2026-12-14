@@ -73,6 +73,7 @@ import {
   buildRawMaterialUpdatePayload,
   buildReprocessCreatePayload,
   buildReprocessUpdatePayload,
+  buildResetViewStateDefaults,
   buildRushOrderCode,
   buildScheduleCreatePayload,
   buildScheduleUpdatePayload,
@@ -109,12 +110,12 @@ import {
   resolvedDispatchStatus,
   summarizeSelectedOrders,
   todayIsoDate
-} from "./operations.js?v=20261209c";
+} from "./operations.js?v=20261213a";
 import {
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261209c";
+} from "./snapshot.js?v=20261213a";
 import {
   escapeHtml,
   formatNum,
@@ -134,7 +135,7 @@ import {
   renderScheduleTab,
   renderSummaryTab,
   renderTeamTab
-} from "./views.js?v=20261209c";
+} from "./views.js?v=20261213a";
 import {
   closeModal,
   openAdjustRawModal,
@@ -161,7 +162,7 @@ import {
   openSelectiveResetModal,
   openSkuModal,
   openSkuTemplateModal
-} from "./modals.js?v=20261209c";
+} from "./modals.js?v=20261213a";
 
 const firebaseApp = initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(firebaseApp);
@@ -235,6 +236,7 @@ const state = {
   simLookbackDays: 14,
   simBufferPct: null,
   settingsHydrated: false,
+  selectedSkuIds: new Set(),
   orderStatusFilter: "ALL",
   selectedOrderIds: new Set(),
   dispatchStatusFilter: "ALL",
@@ -1187,6 +1189,7 @@ function subscribeWorkspace(ownerId, { persistChoice = false } = {}) {
   state.settingsHydrated = false;
   state.plantSettings = null;
   state.hydratedCollections = new Set();
+  state.selectedSkuIds = new Set();
   state.selectedOrderIds = new Set();
   state.savedDailyLogs = [];
   state.localDailyLogs = readLocalDailyLogs(ownerId);
@@ -1234,6 +1237,10 @@ function subscribeWorkspace(ownerId, { persistChoice = false } = {}) {
 
   attach("skus", (list) => {
     state.skus = list.sort((a, b) => (a.productName || "").localeCompare(b.productName || ""));
+    if (state.selectedSkuIds.size > 0) {
+      const validIds = new Set(list.map((s) => s.id));
+      state.selectedSkuIds = new Set([...state.selectedSkuIds].filter((id) => validIds.has(id)));
+    }
   }, true);
   attach("orders", (list) => {
     state.orders = list.sort((a, b) => (b.orderDate || "").localeCompare(a.orderDate || ""));
@@ -2256,8 +2263,113 @@ async function persistPlantSettings(lookbackDays, safetyBufferPct) {
   }
 }
 
+function getWorkspaceResetCounts() {
+  return {
+    skus: state.skus.length,
+    orders: state.orders.length,
+    dispatches: state.dispatches.length,
+    schedules: state.schedules.length,
+    production_batches: state.batches.length,
+    raw_materials: state.rawMaterials.length,
+    boms: state.boms.length,
+    reprocess_items: state.reprocessItems.length,
+    customers: state.customers.length,
+    daily_logs: state.savedDailyLogs.length,
+    breadcrumbs: state.breadcrumbs.length
+  };
+}
+
+function resetViewFiltersAndSimulators({ persistDefaults = false } = {}) {
+  const defaults = buildResetViewStateDefaults({ today: todayIsoDate() });
+  Object.assign(state, defaults);
+  state.selectedSkuIds = new Set();
+  state.selectedOrderIds = new Set();
+  if (persistDefaults) {
+    persistPlantSettings(defaults.simLookbackDays, 15);
+  }
+}
+
+function confirmDeleteSingleSku(sku) {
+  const ownerId = state.activeWorkspaceOwnerId;
+  if (!sku || !ownerId) return;
+  if (!getActiveRole().canDeleteSkus) {
+    showToast("Admin role is required to delete Finished Goods SKUs.");
+    return;
+  }
+  openConfirmModal({
+    title: `Delete SKU • ${sku.productName}`,
+    message: "Delete this finished goods SKU? Historical batches and orders will remain in history.",
+    confirmLabel: "Delete SKU",
+    danger: true,
+    onConfirm: async () => {
+      await deleteDoc(doc(db, "users", ownerId, "skus", sku.id));
+      const next = new Set(state.selectedSkuIds);
+      next.delete(sku.id);
+      state.selectedSkuIds = next;
+      showToast(`Deleted SKU ${sku.productName}.`);
+      logBreadcrumb({ category: "Inventory", action: "Deleted SKU", details: sku.productName, entityRef: sku.id, severity: "Warning" });
+    },
+    onError: (err) => {
+      showToast(err?.message || `Failed to delete SKU ${sku.productName}.`);
+    }
+  });
+}
+
+function confirmDeleteSelectedSkus(skusToDelete = []) {
+  const ownerId = state.activeWorkspaceOwnerId;
+  if (!ownerId || !skusToDelete.length) return;
+  if (!getActiveRole().canDeleteSkus) {
+    showToast("Admin role is required to delete Finished Goods SKUs.");
+    return;
+  }
+  const preview = skusToDelete
+    .slice(0, 4)
+    .map((s) => s.productName)
+    .join(", ");
+  const more = skusToDelete.length > 4 ? ` (+${skusToDelete.length - 4} more)` : "";
+  openConfirmModal({
+    title: `Delete ${skusToDelete.length} Finished Goods SKU${skusToDelete.length === 1 ? "" : "s"}?`,
+    message: `Permanently delete ${preview}${more}? Historical batches and orders will remain in history.`,
+    confirmLabel: `Delete ${skusToDelete.length} SKU${skusToDelete.length === 1 ? "" : "s"}`,
+    danger: true,
+    onConfirm: async () => {
+      const ops = skusToDelete.map((s) => ({
+        type: "delete",
+        ref: doc(db, "users", ownerId, "skus", s.id)
+      }));
+      await commitOperationsInChunks(ops);
+      state.selectedSkuIds = new Set();
+      showToast(`Deleted ${skusToDelete.length} SKU${skusToDelete.length === 1 ? "" : "s"}.`);
+      logBreadcrumb({
+        category: "Inventory",
+        action: "Bulk Deleted SKUs",
+        details: `${skusToDelete.length} SKUs deleted`,
+        severity: "Warning"
+      });
+    },
+    onError: (err) => {
+      showToast(err?.message || "Failed to delete selected SKUs.");
+    }
+  });
+}
+
 const modalActions = {
   showToast,
+
+  get canDeleteSkus() {
+    return getActiveRole().canDeleteSkus;
+  },
+
+  deleteSku(sku) {
+    confirmDeleteSingleSku(sku);
+  },
+
+  resetViewFilters() {
+    resetViewFiltersAndSimulators({ persistDefaults: true });
+    closeModal();
+    render();
+    showToast("Reset all active filters and simulators to defaults.");
+  },
 
   async saveSku(existingSku, input) {
     const ownerId = state.activeWorkspaceOwnerId;
@@ -3071,7 +3183,16 @@ const modalActions = {
 
   async runSelectiveReset(collections) {
     const ownerId = state.activeWorkspaceOwnerId;
-    if (!collections.length) {
+    if (!ownerId) {
+      showToast("No active workspace selected.");
+      return;
+    }
+    if (!getActiveRole().canResetWorkspace) {
+      showToast("Admin role is required to reset workspace collections.");
+      return;
+    }
+    const cleanCols = Array.isArray(collections) ? [...new Set(collections.filter(Boolean))] : [];
+    if (!cleanCols.length) {
       showToast("Select at least one collection to reset.");
       return;
     }
@@ -3085,20 +3206,92 @@ const modalActions = {
       boms: state.boms,
       reprocess_items: state.reprocessItems,
       customers: state.customers,
+      daily_logs: state.savedDailyLogs,
       breadcrumbs: state.breadcrumbs
     };
     try {
-      const ops = [];
-      for (const col of collections) {
-        for (const item of mapList[col] || []) {
-          ops.push({ type: "delete", ref: doc(db, "users", ownerId, col, item.id) });
+      const refsToDelete = [];
+      const seenKeys = new Set();
+      await Promise.all(
+        cleanCols.map(async (col) => {
+          const cached = mapList[col] || [];
+          for (const item of cached) {
+            if (!item?.id) continue;
+            const k = `${col}/${item.id}`;
+            if (!seenKeys.has(k)) {
+              seenKeys.add(k);
+              refsToDelete.push(doc(db, "users", ownerId, col, item.id));
+            }
+          }
+          try {
+            const snap = await getDocs(collection(db, "users", ownerId, col));
+            snap.forEach((d) => {
+              const k = `${col}/${d.id}`;
+              if (!seenKeys.has(k)) {
+                seenKeys.add(k);
+                refsToDelete.push(d.ref);
+              }
+            });
+          } catch (fetchErr) {
+            console.warn(`Selective reset live fetch (${col}):`, fetchErr?.message || fetchErr);
+          }
+        })
+      );
+
+      let deletedCount = 0;
+      let failedCount = 0;
+      let lastErrorMsg = "";
+
+      for (let i = 0; i < refsToDelete.length; i += 350) {
+        const chunk = refsToDelete.slice(i, i + 350);
+        const batch = writeBatch(db);
+        for (const ref of chunk) {
+          batch.delete(ref);
+        }
+        try {
+          await batch.commit();
+          deletedCount += chunk.length;
+        } catch (batchErr) {
+          lastErrorMsg = batchErr?.message || String(batchErr);
+          for (const ref of chunk) {
+            try {
+              await deleteDoc(ref);
+              deletedCount += 1;
+            } catch (docErr) {
+              failedCount += 1;
+              lastErrorMsg = docErr?.message || lastErrorMsg;
+            }
+          }
         }
       }
-      await commitOperationsInChunks(ops);
-      closeModal();
-      showToast(`Deleted ${ops.length} records across ${collections.length} collections.`);
-      if (!collections.includes("breadcrumbs")) {
-        logBreadcrumb({ category: "System", action: "Selective Workspace Reset", details: collections.join(", "), severity: "Warning" });
+
+      if (cleanCols.includes("daily_logs")) {
+        state.localDailyLogs = [];
+        try {
+          localStorage.removeItem(`10k_daily_logs_${ownerId}`);
+        } catch (_) {}
+      }
+      if (cleanCols.includes("skus")) {
+        state.selectedSkuIds = new Set();
+      }
+      if (cleanCols.includes("orders")) {
+        state.selectedOrderIds = new Set();
+      }
+
+      if (deletedCount > 0 && failedCount === 0) {
+        closeModal();
+        showToast(`Deleted ${deletedCount} records across ${cleanCols.length} collection(s).`);
+        if (!cleanCols.includes("breadcrumbs")) {
+          logBreadcrumb({ category: "System", action: "Selective Workspace Reset", details: cleanCols.join(", "), severity: "Warning" });
+        }
+      } else if (deletedCount === 0 && failedCount === 0) {
+        closeModal();
+        showToast(`Selected collections (${cleanCols.length}) were already empty.`);
+      } else if (deletedCount > 0 && failedCount > 0) {
+        closeModal();
+        showToast(`Deleted ${deletedCount} records; ${failedCount} failed (${lastErrorMsg}).`);
+      } else {
+        showToast(lastErrorMsg || "Selective reset failed (check permissions).");
       }
     } catch (err) {
       showToast(err?.message || "Selective reset failed.");
@@ -3301,15 +3494,17 @@ function render() {
   const topbarActions = document.getElementById("topbar-actions");
   topbarActions.innerHTML = activeRole.canWriteOperations
     ? `
-      <button id="top-team-btn" class="btn btn-sm">Team (${workspaces.length})</button>
-      <button id="top-reports-btn" class="btn btn-sm">Reports</button>
-      <button id="top-new-order" class="btn btn-sm">+ New Order</button>
-      <button id="top-log-dispatch" class="btn btn-sm">+ Log Dispatch</button>
-      <button id="top-log-batch" class="btn btn-primary btn-sm">+ Log Batch</button>
+      <button id="top-team-btn" type="button" class="btn btn-sm">Team (${workspaces.length})</button>
+      <button id="top-reports-btn" type="button" class="btn btn-sm">Reports</button>
+      <button id="top-reset-btn" type="button" class="btn btn-sm" title="${activeRole.canResetWorkspace ? "Reset filters or selectively clear collections" : "Reset active filters and simulators"}">Reset</button>
+      <button id="top-new-order" type="button" class="btn btn-sm">+ New Order</button>
+      <button id="top-log-dispatch" type="button" class="btn btn-sm">+ Log Dispatch</button>
+      <button id="top-log-batch" type="button" class="btn btn-primary btn-sm">+ Log Batch</button>
     `
     : `
-      <button id="top-team-btn" class="btn btn-sm">Team (${workspaces.length})</button>
-      <button id="top-reports-btn" class="btn btn-sm">Reports</button>
+      <button id="top-team-btn" type="button" class="btn btn-sm">Team (${workspaces.length})</button>
+      <button id="top-reports-btn" type="button" class="btn btn-sm">Reports</button>
+      <button id="top-reset-btn" type="button" class="btn btn-sm" title="Reset active view filters">Reset Filters</button>
       <span class="pill pill-neutral">Read-Only (${activeRole.label})</span>
     `;
 
@@ -3328,6 +3523,19 @@ function render() {
       state.activeTab = "reports";
       state.searchText = "";
       render();
+    };
+  }
+
+  const topResetBtn = document.getElementById("top-reset-btn");
+  if (topResetBtn) {
+    topResetBtn.onclick = () => {
+      if (activeRole.canResetWorkspace) {
+        openSelectiveResetModal(modalActions, getWorkspaceResetCounts());
+      } else {
+        resetViewFiltersAndSimulators({ persistDefaults: false });
+        render();
+        showToast("Reset all active filters and simulators to defaults.");
+      }
     };
   }
 
@@ -3667,11 +3875,89 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
   const invReset = document.getElementById("inv-reset-sim-btn");
   if (invReset) {
     invReset.onclick = () => {
-      state.simLookbackDays = Number(state.plantSettings?.lookbackDays || 14);
+      state.simLookbackDays = 14;
       state.simBufferPct = null;
-      setActivePlantFilter("ALL");
+      state.searchText = "";
       state.inventoryStatusFilter = "ALL";
+      setActivePlantFilter("ALL");
+      persistPlantSettings(14, 15);
       render();
+      showToast("Reset Finished Goods filters and simulator to defaults (14d lookback, per-SKU buffer).");
+    };
+  }
+
+  const getFilteredInventoryRows = () => {
+    const q = state.searchText.toLowerCase();
+    return summaries.filter((s) => {
+      const matchesSearch =
+        !q ||
+        s.sku.productName.toLowerCase().includes(q) ||
+        s.sku.section.toLowerCase().includes(q);
+      const matchesSec = state.sectionFilter === "ALL" || s.sku.section === state.sectionFilter;
+      const matchesStatus = state.inventoryStatusFilter === "ALL" || s.status === state.inventoryStatusFilter;
+      return matchesSearch && matchesSec && matchesStatus;
+    });
+  };
+
+  const invSelectAllChk = document.getElementById("inv-select-all");
+  if (invSelectAllChk) {
+    const visibleRows = getFilteredInventoryRows();
+    const visibleSelectedCount = visibleRows.filter((s) => state.selectedSkuIds.has(s.sku.id)).length;
+    invSelectAllChk.indeterminate = visibleSelectedCount > 0 && visibleSelectedCount < visibleRows.length;
+    invSelectAllChk.onchange = () => {
+      const next = new Set(state.selectedSkuIds);
+      if (invSelectAllChk.checked) {
+        visibleRows.forEach((s) => next.add(s.sku.id));
+      } else {
+        visibleRows.forEach((s) => next.delete(s.sku.id));
+      }
+      state.selectedSkuIds = next;
+      render();
+    };
+  }
+
+  viewRoot.querySelectorAll("[data-select-sku]").forEach((chk) => {
+    chk.onchange = () => {
+      const skuId = chk.dataset.selectSku;
+      if (!skuId) return;
+      const next = new Set(state.selectedSkuIds);
+      if (chk.checked) next.add(skuId);
+      else next.delete(skuId);
+      state.selectedSkuIds = next;
+      render();
+    };
+  });
+
+  const invSelectVisibleBtn = document.getElementById("inv-select-visible-btn");
+  if (invSelectVisibleBtn) {
+    invSelectVisibleBtn.onclick = () => {
+      const next = new Set(state.selectedSkuIds);
+      getFilteredInventoryRows().forEach((s) => next.add(s.sku.id));
+      state.selectedSkuIds = next;
+      render();
+    };
+  }
+
+  const invClearSelBtn = document.getElementById("inv-clear-selection-btn");
+  if (invClearSelBtn) {
+    invClearSelBtn.onclick = () => {
+      state.selectedSkuIds = new Set();
+      render();
+    };
+  }
+
+  const invBulkDeleteBtn = document.getElementById("inv-bulk-delete-btn");
+  if (invBulkDeleteBtn) {
+    invBulkDeleteBtn.onclick = () => {
+      const selected = state.skus.filter((s) => state.selectedSkuIds.has(s.id));
+      confirmDeleteSelectedSkus(selected);
+    };
+  }
+
+  const invBulkDeleteLockedBtn = document.getElementById("inv-bulk-delete-locked-btn");
+  if (invBulkDeleteLockedBtn) {
+    invBulkDeleteLockedBtn.onclick = () => {
+      showToast("Admin role is required to delete Finished Goods SKUs. Switch to your Admin workspace or ask an Admin.");
     };
   }
 
@@ -3692,18 +3978,13 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
   viewRoot.querySelectorAll("[data-delete-sku]").forEach((btn) => {
     btn.onclick = () => {
       const sku = state.skus.find((s) => s.id === btn.dataset.deleteSku);
-      if (!sku) return;
-      openConfirmModal({
-        title: `Delete SKU • ${sku.productName}`,
-        message: "Delete this finished goods SKU? Historical batches and orders will remain in history.",
-        confirmLabel: "Delete SKU",
-        danger: true,
-        onConfirm: async () => {
-          await deleteDoc(doc(db, "users", ownerId, "skus", sku.id));
-          showToast(`Deleted SKU ${sku.productName}.`);
-          logBreadcrumb({ category: "Inventory", action: "Deleted SKU", details: sku.productName, entityRef: sku.id, severity: "Warning" });
-        }
-      });
+      if (sku) confirmDeleteSingleSku(sku);
+    };
+  });
+
+  viewRoot.querySelectorAll("[data-delete-sku-locked]").forEach((btn) => {
+    btn.onclick = () => {
+      showToast("Admin role is required to delete Finished Goods SKUs. Switch to your Admin workspace or ask an Admin.");
     };
   });
 
@@ -4456,6 +4737,20 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
   const rawRiskSel = document.getElementById("raw-risk-select");
   if (rawRiskSel) rawRiskSel.onchange = () => { state.rawRiskFilter = rawRiskSel.value; render(); };
 
+  const rawResetBtn = document.getElementById("raw-reset-sim-btn");
+  if (rawResetBtn) {
+    rawResetBtn.onclick = () => {
+      state.rawDemandMultiplier = 1.0;
+      state.rawIncludeScheduled = false;
+      state.rawLeadOverrideDays = null;
+      state.rawRiskFilter = "ALL";
+      state.rawSectorFilter = "ALL";
+      state.searchText = "";
+      render();
+      showToast("Reset Raw Material simulator and filters.");
+    };
+  }
+
   viewRoot.querySelectorAll("[data-adjust-raw]").forEach((btn) => {
     btn.onclick = () => {
       const m = state.rawMaterials.find((x) => x.id === btn.dataset.adjustRaw);
@@ -4483,6 +4778,9 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
           await deleteDoc(doc(db, "users", ownerId, "raw_materials", m.id));
           showToast(`Deleted ${m.name}.`);
           logBreadcrumb({ category: "Inventory", action: "Deleted Raw Material", details: m.name, entityRef: m.id, severity: "Warning" });
+        },
+        onError: (err) => {
+          showToast(err?.message || `Failed to delete ${m.name}.`);
         }
       });
     };
@@ -4503,6 +4801,17 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
       const val = Number(bomScaleSel.value || 0);
       state.bomBatchScaleKg = val > 0 ? val : null;
       render();
+    };
+  }
+
+  const bomResetBtn = document.getElementById("bom-reset-btn");
+  if (bomResetBtn) {
+    bomResetBtn.onclick = () => {
+      setActivePlantFilter("ALL");
+      state.bomBatchScaleKg = null;
+      state.searchText = "";
+      render();
+      showToast("Reset Feed BOM filters and batch scale.");
     };
   }
 
@@ -4693,6 +5002,28 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
     };
   }
 
+  const repResetFiltersBtn = document.getElementById("reports-reset-filters-btn");
+  if (repResetFiltersBtn) {
+    repResetFiltersBtn.onclick = () => {
+      const t = todayIsoDate();
+      state.reportStartDate = t;
+      state.reportEndDate = t;
+      setActivePlantFilter("ALL");
+      state.reportIncludedSections = [...REPORT_SECTION_OPTIONS];
+      render();
+      showToast("Reset report date range, plant filter, and sections.");
+    };
+  }
+
+  const repResetAllViewsBtn = document.getElementById("reports-reset-all-views-btn");
+  if (repResetAllViewsBtn) {
+    repResetAllViewsBtn.onclick = () => {
+      resetViewFiltersAndSimulators({ persistDefaults: true });
+      render();
+      showToast("Reset all active filters and simulator controls to defaults.");
+    };
+  }
+
   const repAllSecBtn = document.getElementById("report-all-sections-btn");
   if (repAllSecBtn) {
     repAllSecBtn.onclick = () => {
@@ -4774,7 +5105,14 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
   if (restoreJsonBtn) restoreJsonBtn.onclick = () => openRestoreJsonModal(modalActions);
 
   const selectiveResetBtn = document.getElementById("selective-reset-btn");
-  if (selectiveResetBtn) selectiveResetBtn.onclick = () => openSelectiveResetModal(modalActions);
+  if (selectiveResetBtn) selectiveResetBtn.onclick = () => openSelectiveResetModal(modalActions, getWorkspaceResetCounts());
+
+  const selectiveResetLockedBtn = document.getElementById("selective-reset-locked-btn");
+  if (selectiveResetLockedBtn) {
+    selectiveResetLockedBtn.onclick = () => {
+      showToast("Admin role is required to run Selective Data Reset. Switch to your Admin workspace in the top bar.");
+    };
+  }
 
   // Per-tab quick CSV export button
   const csvBtn = document.getElementById("export-csv-btn");
@@ -5283,12 +5621,20 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
         confirmLabel: "Clear History",
         danger: true,
         onConfirm: async () => {
-          const ops = state.breadcrumbs.map((b) => ({
-            type: "delete",
-            ref: doc(db, "users", ownerId, "breadcrumbs", b.id)
-          }));
-          await commitOperationsInChunks(ops);
-          showToast("Cleared activity history.");
+          const refs = new Map();
+          state.breadcrumbs.forEach((b) => {
+            if (b?.id) refs.set(b.id, doc(db, "users", ownerId, "breadcrumbs", b.id));
+          });
+          try {
+            const snap = await getDocs(collection(db, "users", ownerId, "breadcrumbs"));
+            snap.forEach((d) => refs.set(d.id, d.ref));
+          } catch (_) {}
+          const ops = Array.from(refs.values()).map((ref) => ({ type: "delete", ref }));
+          if (ops.length) await commitOperationsInChunks(ops);
+          showToast(ops.length ? `Cleared ${ops.length} activity history entries.` : "Activity history is already clear.");
+        },
+        onError: (err) => {
+          showToast(err?.message || "Failed to clear activity history.");
         }
       });
     };

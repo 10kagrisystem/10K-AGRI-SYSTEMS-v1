@@ -4218,4 +4218,105 @@ export function buildOrderBatchDispatchSeedRows({ selectedOrders = [], skus = []
   });
 }
 
+export const SELECTIVE_RESET_COLLECTION_OPTIONS = [
+  { key: "orders", label: "Customer Orders" },
+  { key: "dispatches", label: "Dispatched Deliveries" },
+  { key: "schedules", label: "Production Schedules" },
+  { key: "production_batches", label: "Production Batches" },
+  { key: "reprocess_items", label: "Reprocess Queue" },
+  { key: "customers", label: "Customer Directory" },
+  { key: "raw_materials", label: "Raw Materials" },
+  { key: "boms", label: "Feed BOM Formulas" },
+  { key: "daily_logs", label: "Daily Log Archives" },
+  { key: "breadcrumbs", label: "Activity History Logs" },
+  { key: "skus", label: "Finished Goods SKUs" }
+];
 
+const VALID_RESET_COLLECTION_KEYS = new Set(SELECTIVE_RESET_COLLECTION_OPTIONS.map((o) => o.key));
+
+export function validateSelectiveResetInput({ collections = [], confirmWord = "" } = {}) {
+  const uniqueClean = [
+    ...new Set(
+      (Array.isArray(collections) ? collections : [])
+        .map((c) => String(c || "").trim())
+        .filter((c) => VALID_RESET_COLLECTION_KEYS.has(c))
+    )
+  ];
+  if (!uniqueClean.length) {
+    return {
+      valid: false,
+      error: "Select at least one data collection to delete.",
+      collections: []
+    };
+  }
+  if (String(confirmWord || "").trim().toUpperCase() !== "RESET") {
+    return {
+      valid: false,
+      error: "Type RESET in the confirmation box to proceed.",
+      collections: uniqueClean
+    };
+  }
+  return {
+    valid: true,
+    error: "",
+    collections: uniqueClean
+  };
+}
+
+export function buildResetViewStateDefaults({ today = todayIsoDate() } = {}) {
+  return {
+    searchText: "",
+    sectionFilter: "ALL",
+    dailySectionFilter: "ALL",
+    reportSectionFilter: "ALL",
+    inventoryStatusFilter: "ALL",
+    simLookbackDays: 14,
+    simBufferPct: null,
+    orderStatusFilter: "ALL",
+    dispatchStatusFilter: "ALL",
+    scheduleStatusFilter: "ALL",
+    rawSectorFilter: "ALL",
+    rawRiskFilter: "ALL",
+    rawDemandMultiplier: 1.0,
+    rawIncludeScheduled: false,
+    rawLeadOverrideDays: null,
+    bomBatchScaleKg: null,
+    reprocessFilter: "ALL",
+    historyCategoryFilter: "ALL",
+    dailyActivityOnly: false,
+    reportStartDate: today,
+    reportEndDate: today,
+    reportIncludedSections: [...REPORT_SECTION_OPTIONS]
+  };
+}
+
+export function summarizeSelectedSkus(summaries = [], selectedIds = new Set()) {
+  const idSet = selectedIds instanceof Set ? selectedIds : new Set(Array.isArray(selectedIds) ? selectedIds : []);
+  const matchedRows = (Array.isArray(summaries) ? summaries : []).filter((row) => {
+    const sku = row?.sku || row;
+    return sku && idSet.has(sku.id);
+  });
+  let totalStockKg = 0;
+  let totalBags = 0;
+  let criticalCount = 0;
+  const selectedSkus = [];
+
+  for (const row of matchedRows) {
+    const sku = row?.sku || row;
+    selectedSkus.push(sku);
+    const kg = Math.max(0, Number(row?.availableStockKg ?? sku.openingStockKg ?? 0));
+    const bagWt = Math.max(0.1, Number(sku.standardBagWeightKg || 25));
+    const bags = row?.availableBags !== undefined ? Math.max(0, Number(row.availableBags || 0)) : kg / bagWt;
+    totalStockKg += kg;
+    totalBags += bags;
+    if (row?.status === "Critical") criticalCount += 1;
+  }
+
+  return {
+    selectedSkus,
+    totalCount: selectedSkus.length,
+    totalStockKg: Number(totalStockKg.toFixed(2)),
+    totalBags: Number(totalBags.toFixed(1)),
+    criticalCount
+  };
+}
