@@ -3022,17 +3022,6 @@ export function buildMultiTabBranchSnapshotPayload({
     return sec.toLowerCase() === branchLower;
   };
 
-  const capRows = (rows, limit, pluralLabel) => {
-    if (rows.length <= limit) return rows;
-    return [
-      ...rows.slice(0, limit),
-      {
-        label: `... +${rows.length - limit} more ${pluralLabel} (see app tab for full list)`,
-        value: `+${rows.length - limit}`
-      }
-    ];
-  };
-
   const tables = [];
   const kpiParts = [];
   const moduleCounts = {};
@@ -3121,7 +3110,7 @@ export function buildMultiTabBranchSnapshotPayload({
         leftHeader: `ORDERS (${branchOrders.length})${isAll ? "" : ` • ${activeBranch.toUpperCase()}`}`,
         rightHeaderTop: "REMAINING",
         rightHeaderBottom: "BAGS / KG",
-        rows: rows.length ? capRows(rows, 22, "orders") : [{ label: "No customer orders for this branch", value: "0" }],
+        rows: rows.length ? rows : [{ label: "No customer orders for this branch", value: "0" }],
         totalLabel: `OPEN ORDERS (${openOrders.length})`,
         totalValue: `${formatBags(openRemBags)} bags (${formatKg(openRemKg)} kg)`
       });
@@ -3157,7 +3146,7 @@ export function buildMultiTabBranchSnapshotPayload({
         leftHeader: `DISPATCHED (${branchDispatches.length})${isAll ? "" : ` • ${activeBranch.toUpperCase()}`}`,
         rightHeaderTop: "DISPATCHED",
         rightHeaderBottom: "BAGS / KG",
-        rows: rows.length ? capRows(rows, 22, "dispatches") : [{ label: "No dispatches recorded for this branch", value: "0" }],
+        rows: rows.length ? rows : [{ label: "No dispatches recorded for this branch", value: "0" }],
         totalLabel: `TOTAL DISPATCHED (${branchDispatches.length})`,
         totalValue: `${formatBags(totalDispBags)} bags (${formatKg(totalNetKg)} kg)`
       });
@@ -3195,7 +3184,7 @@ export function buildMultiTabBranchSnapshotPayload({
         leftHeader: `SCHEDULE (${branchSchedules.length})${isAll ? "" : ` • ${activeBranch.toUpperCase()}`}`,
         rightHeaderTop: "TARGET",
         rightHeaderBottom: "BAGS / STATUS",
-        rows: rows.length ? capRows(rows, 22, "scheduled runs") : [{ label: "No scheduled milling runs for this branch", value: "0" }],
+        rows: rows.length ? rows : [{ label: "No scheduled milling runs for this branch", value: "0" }],
         totalLabel: `TOTAL SCHEDULED (${branchSchedules.length})`,
         totalValue: `${formatBags(totalTargetBags)} bags (${formatKg(totalTargetKg)} kg)`
       });
@@ -3223,7 +3212,7 @@ export function buildMultiTabBranchSnapshotPayload({
         leftHeader: `RECOVERY & LOGS (${branchBatches.length})${isAll ? "" : ` • ${activeBranch.toUpperCase()}`}`,
         rightHeaderTop: "RECOVERED",
         rightHeaderBottom: "BAGS / KG",
-        rows: rows.length ? capRows(rows, 22, "batches") : [{ label: "No production batches logged for this branch", value: "0" }],
+        rows: rows.length ? rows : [{ label: "No production batches logged for this branch", value: "0" }],
         totalLabel: `TOTAL PRODUCED (${branchBatches.length})`,
         totalValue: `${formatBags(totalBags)} bags (${formatKg(totalRecKg)} kg • ${avgPct.toFixed(1)}%)`
       });
@@ -3279,7 +3268,7 @@ export function buildMultiTabBranchSnapshotPayload({
         leftHeader: `RAW MATERIALS (${scopedForecasts.length}) • ${scopeNote}`,
         rightHeaderTop: "ON HAND",
         rightHeaderBottom: "KG / STATUS",
-        rows: rows.length ? capRows(rows, 24, "materials") : [{ label: "No raw materials tracked", value: "0 kg" }],
+        rows: rows.length ? rows : [{ label: "No raw materials tracked", value: "0 kg" }],
         totalLabel: `TOTAL RAW (${urgentCount} ALERTS)`,
         totalValue: `${formatKg(totalStockKg)} kg on hand`
       });
@@ -3325,7 +3314,7 @@ export function buildMultiTabBranchSnapshotPayload({
         leftHeader: `FEED BOM (${branchBoms.length})${isAll ? "" : ` • ${activeBranch.toUpperCase()}`}`,
         rightHeaderTop: "READINESS",
         rightHeaderBottom: "MAX BATCHES",
-        rows: rows.length ? capRows(rows, 20, "formulas") : [{ label: "No Feed BOM formulas in this branch", value: "0" }],
+        rows: rows.length ? rows : [{ label: "No Feed BOM formulas in this branch", value: "0" }],
         totalLabel: "READY TO MILL",
         totalValue: `${readyFormulas} / ${branchBoms.length} formulas`
       });
@@ -3354,7 +3343,7 @@ export function buildMultiTabBranchSnapshotPayload({
         leftHeader: `REPROCESS (${branchReprocess.length})${isAll ? "" : ` • ${activeBranch.toUpperCase()}`}`,
         rightHeaderTop: "RETURNED",
         rightHeaderBottom: "BAGS / STATUS",
-        rows: rows.length ? capRows(rows, 20, "reprocess items") : [{ label: "No reprocess items in this branch", value: "0" }],
+        rows: rows.length ? rows : [{ label: "No reprocess items in this branch", value: "0" }],
         totalLabel: `PENDING (${pendingItems.length})`,
         totalValue: `${formatBags(pendingBags)} bags (${formatKg(totalRetKg)} kg total)`
       });
@@ -3369,41 +3358,93 @@ export function buildMultiTabBranchSnapshotPayload({
           .map((row) => String(row.customer || "").trim().toLowerCase())
           .filter(Boolean)
       );
-      const scopedCustomers = isAll
-        ? customers
-        : customers.filter((c) => activeCustNames.has(String(c.name || "").trim().toLowerCase()));
+
+      // Include every directory customer (for ALL) or active-in-branch customers, plus any customer seen in orders/dispatches
+      const customerMap = new Map();
+      const registerCustomer = (entry) => {
+        const cleanName = String(entry?.name || "").trim();
+        if (!cleanName) return;
+        const key = cleanName.toLowerCase();
+        if (!customerMap.has(key)) {
+          customerMap.set(key, {
+            name: cleanName,
+            priority: Boolean(entry?.priority),
+            notes: String(entry?.notes || "").trim()
+          });
+        }
+      };
+      for (const c of customers) {
+        const key = String(c.name || "").trim().toLowerCase();
+        if (isAll || activeCustNames.has(key)) registerCustomer(c);
+      }
+      for (const row of [...branchOrders, ...branchDispatches]) {
+        registerCustomer({ name: row.customer });
+      }
+
+      const scopedCustomers = [...customerMap.values()].sort((a, b) =>
+        a.name.localeCompare(b.name)
+      );
       moduleCounts.customers = scopedCustomers.length;
 
       let withOpenCount = 0;
+      let totalAllOpenKg = 0;
+      let totalAllOpenBags = 0;
+      let totalAllDispKg = 0;
+      let totalAllDispBags = 0;
+
       const rows = scopedCustomers.map((c) => {
-        const custKey = String(c.name || "").trim().toLowerCase();
+        const custKey = c.name.toLowerCase();
         const custOpenOrders = branchOrders.filter(
           (o) =>
             String(o.customer || "").trim().toLowerCase() === custKey &&
             (o.status === "Open" || o.status === "Partially Dispatched")
         );
         if (custOpenOrders.length > 0) withOpenCount += 1;
-        const openKg = custOpenOrders.reduce(
-          (sum, o) => sum + Math.max(0, Number(o.totalWeightKg || 0) - Number(o.dispatchedWeightKg || 0)),
-          0
-        );
-        const dispKg = branchDispatches
-          .filter((d) => String(d.customer || "").trim().toLowerCase() === custKey)
-          .reduce((sum, d) => sum + effectiveDispatchWeightKg(d), 0);
+
+        let openKg = 0;
+        let openBags = 0;
+        for (const o of custOpenOrders) {
+          const remKg = Math.max(0, Number(o.totalWeightKg || 0) - Number(o.dispatchedWeightKg || 0));
+          const prodKey = String(o.productName || "").trim().toLowerCase();
+          const bagWt = Math.max(1, Number(o.bagWeightKg || productBagWtMap.get(prodKey) || 25));
+          openKg += remKg;
+          openBags += bagWt > 0 ? remKg / bagWt : 0;
+        }
+        totalAllOpenKg += openKg;
+        totalAllOpenBags += openBags;
+
+        let dispKg = 0;
+        let dispBags = 0;
+        for (const d of branchDispatches) {
+          if (String(d.customer || "").trim().toLowerCase() !== custKey) continue;
+          const netKg = effectiveDispatchWeightKg(d);
+          const prodKey = String(d.productName || "").trim().toLowerCase();
+          const bagWt = Math.max(1, Number(d.bagWeightKg || productBagWtMap.get(prodKey) || 25));
+          const netBags = Math.max(0, Number(d.bagsDispatched || 0) - Number(d.returnedBags || 0));
+          const bagsVal = d.returnConfirmed ? netBags : Number(d.bagsDispatched || (bagWt > 0 ? netKg / bagWt : 0));
+          dispKg += netKg;
+          dispBags += bagsVal;
+        }
+        totalAllDispKg += dispKg;
+        totalAllDispBags += dispBags;
+
+        const openSummary = custOpenOrders.length > 0
+          ? `${custOpenOrders.length} open POs (${formatBags(openBags)} bags / ${formatKg(openKg)} kg rem)`
+          : "0 open POs";
         return {
-          label: `${c.name}${c.priority ? " [PRIORITY]" : ""}\n${custOpenOrders.length} open POs (${formatKg(openKg)} kg rem)${c.notes ? ` • ${c.notes}` : ""}`,
-          value: `${formatKg(dispKg)} kg\n(dispatched)`
+          label: `${c.name}${c.priority ? " [PRIORITY]" : ""}\n${openSummary}${c.notes ? ` • ${c.notes}` : ""}`,
+          value: `${formatBags(dispBags)} bags\n(${formatKg(dispKg)} kg disp)`
         };
       });
 
-      kpiParts.push(`Customers: ${scopedCustomers.length}`);
+      kpiParts.push(`Customers: ${scopedCustomers.length} (${withOpenCount} open POs)`);
       tables.push({
         leftHeader: `CUSTOMERS (${scopedCustomers.length})${isAll ? "" : ` • ${activeBranch.toUpperCase()}`}`,
         rightHeaderTop: "DISPATCHED",
-        rightHeaderBottom: "KG",
-        rows: rows.length ? capRows(rows, 22, "customers") : [{ label: "No customers active in this branch", value: "0" }],
-        totalLabel: `CUSTOMERS (${scopedCustomers.length})`,
-        totalValue: `${withOpenCount} with open POs`
+        rightHeaderBottom: "BAGS / KG",
+        rows: rows.length ? rows : [{ label: "No customers active in this branch", value: "0" }],
+        totalLabel: `CUSTOMERS (${scopedCustomers.length} • ${withOpenCount} open POs)`,
+        totalValue: `${formatBags(totalAllDispBags)} bags disp (${formatKg(totalAllDispKg)} kg) • Open: ${formatBags(totalAllOpenBags)} bags (${formatKg(totalAllOpenKg)} kg)`
       });
       continue;
     }
@@ -3491,16 +3532,19 @@ export function buildMultiTabBranchSnapshotPayload({
           value: `${Number(branchKpis.criticalSkus || 0)} crit`
         }
       ];
-      for (const a of (insight.stockoutAlerts || []).slice(0, 4)) {
+      for (const a of insight.stockoutAlerts || []) {
         rows.push({ label: `Stock Alert: ${a}`, value: "Stockout" });
       }
-      for (const a of (insight.orderPriorityAlerts || []).slice(0, 3)) {
+      for (const a of insight.orderPriorityAlerts || []) {
         rows.push({ label: `Order Priority: ${a}`, value: "Order" });
       }
-      for (const a of (insight.rawMaterialAlerts || []).slice(0, 3)) {
+      for (const a of insight.recoveryWarnings || []) {
+        rows.push({ label: `Recovery / Hold: ${a}`, value: "Recovery" });
+      }
+      for (const a of insight.rawMaterialAlerts || []) {
         rows.push({ label: `Raw Watch: ${a}`, value: "Raw Mat" });
       }
-      for (const a of (insight.shiftRecommendations || []).slice(0, 3)) {
+      for (const a of insight.shiftRecommendations || []) {
         rows.push({ label: `Shift Plan: ${a}`, value: "Action" });
       }
       moduleCounts.agri_bot = Math.max(0, rows.length - 1);
@@ -3537,7 +3581,7 @@ export function buildMultiTabBranchSnapshotPayload({
         leftHeader: "TEAM & ACCESS (WORKSPACE-WIDE)",
         rightHeaderTop: "ROLE",
         rightHeaderBottom: "ACCESS",
-        rows: capRows(rows, 18, "members"),
+        rows,
         totalLabel: `TEAM (${rows.length} MEMBERS)`,
         totalValue: `${pendingInvites.length} pending invites`
       });
@@ -3560,10 +3604,10 @@ export function buildMultiTabBranchSnapshotPayload({
         rightHeaderTop: "SEVERITY",
         rightHeaderBottom: "AUDIT",
         rows: rows.length
-          ? capRows(rows, 16, "history entries")
+          ? rows
           : [{ label: `No audit entries mentioning ${activeBranch}`, value: "0" }],
         totalLabel: `AUDIT TRAIL (${scopedHistory.length})`,
-        totalValue: `Showing ${Math.min(16, scopedHistory.length)}`
+        totalValue: `Showing all ${scopedHistory.length}`
       });
     }
   }

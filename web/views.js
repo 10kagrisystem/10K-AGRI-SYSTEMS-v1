@@ -31,7 +31,7 @@ import {
   summarizeSelectedOrders,
   summarizeSelectedSkus,
   todayIsoDate
-} from "./operations.js?v=20261214a";
+} from "./operations.js?v=20261215a";
 
 function buildProductSectionMap(skus = []) {
   const map = new Map();

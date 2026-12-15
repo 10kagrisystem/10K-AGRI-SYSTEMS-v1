@@ -1783,4 +1783,58 @@ test("buildMultiTabBranchSnapshotPayload scopes all 13 tab modules per selected 
   assert.match(pqDispTable.rows[0].label, /No dispatches recorded/);
 });
 
+test("buildMultiTabBranchSnapshotPayload includes all customers and records without truncation", () => {
+  const customers = Array.from({ length: 65 }, (_, i) => ({
+    id: `cust_${i + 1}`,
+    name: `Customer ${String(i + 1).padStart(2, "0")}`,
+    priority: i < 3
+  }));
+  const orders = Array.from({ length: 30 }, (_, i) => ({
+    id: `ord_${i + 1}`,
+    orderCode: `PO-${100 + i}`,
+    customer: i === 0 ? "Order-Only Walk-In Farm" : `Customer ${String((i % 65) + 1).padStart(2, "0")}`,
+    productName: "BALANOK CORN",
+    section: "SAN ROQUE",
+    orderedBags: 10,
+    bagWeightKg: 50,
+    totalWeightKg: 500,
+    dispatchedWeightKg: 0,
+    dueDate: "2026-12-16",
+    status: "Open"
+  }));
+  const state = {
+    skus: [{ id: "sku_1", productName: "BALANOK CORN", section: "SAN ROQUE", standardBagWeightKg: 50 }],
+    customers,
+    orders,
+    dispatches: [],
+    schedules: [],
+    batches: [],
+    rawMaterials: [],
+    boms: [],
+    reprocessItems: [],
+    breadcrumbs: [],
+    teamMembers: [],
+    workspaceInvites: []
+  };
+
+  const payload = buildMultiTabBranchSnapshotPayload({
+    selectedBranch: "ALL",
+    selectedModules: ["customers", "orders"],
+    asOfDate: "2026-12-15",
+    state,
+    summaries: []
+  });
+
+  const custTable = payload.tables.find((t) => t.leftHeader.startsWith("CUSTOMERS"));
+  const ordTable = payload.tables.find((t) => t.leftHeader.startsWith("ORDERS"));
+  assert.ok(custTable);
+  assert.ok(ordTable);
+  assert.equal(custTable.rows.length, 66); // 65 directory customers + 1 order-only customer
+  assert.equal(ordTable.rows.length, 30);
+  assert.ok(custTable.rows.some((r) => r.label.includes("Order-Only Walk-In Farm")));
+  assert.ok(!custTable.rows.some((r) => r.label.includes("more customers")));
+  assert.ok(!ordTable.rows.some((r) => r.label.includes("more orders")));
+});
+
+
 
