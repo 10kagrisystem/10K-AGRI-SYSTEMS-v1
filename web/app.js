@@ -31,6 +31,8 @@ import {
   LEGACY_WORKSPACE_STORAGE_PREFIX,
   PLANT_SECTIONS,
   REPORT_SECTION_OPTIONS,
+  SNAPSHOT_ALL_BRANCH_KEY,
+  SNAPSHOT_TAB_OPTIONS,
   TOTAL_WORKSPACE_COLLECTIONS,
   WORKSPACE_EXPLICIT_STORAGE_PREFIX,
   answerLocalAgriBotQuestion,
@@ -62,6 +64,7 @@ import {
   buildInviteRoleUpdatePayload,
   buildMemberRoleUpdatePayload,
   buildMessengerSummaryText,
+  buildMultiTabBranchSnapshotPayload,
   buildMultipleOrdersCreatePayloads,
   buildMultipleSchedulesCreatePayloads,
   buildOrderCreatePayload,
@@ -96,26 +99,32 @@ import {
   findMatchingInviteByCodeOrLink,
   formatPlantWorkspaceName,
   generatePendingInvitePass,
+  getDefaultSnapshotModulesForBranch,
+  getSnapshotBranchKeys,
   getWorkspaceSyncErrorSummary,
   isAppCheckOrAuthError,
   isCloudAiFallbackableError,
   makeDocId,
   missingCatalogEntities,
   normalizePlantSectionTarget,
+  normalizeSnapshotBranchKey,
+  normalizeSnapshotBranchSelections,
+  normalizeSnapshotModulesList,
   parseBulkBatchRows,
   parseInviteQueryParams,
   readExplicitWorkspaceChoice,
   resolveRole,
+  resolveSnapshotModulesForBranch,
   resolveWorkspaceSelection,
   resolvedDispatchStatus,
   summarizeSelectedOrders,
   todayIsoDate
-} from "./operations.js?v=20261213a";
+} from "./operations.js?v=20261214a";
 import {
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261213a";
+} from "./snapshot.js?v=20261214a";
 import {
   escapeHtml,
   formatNum,
@@ -135,7 +144,7 @@ import {
   renderScheduleTab,
   renderSummaryTab,
   renderTeamTab
-} from "./views.js?v=20261213a";
+} from "./views.js?v=20261214a";
 import {
   closeModal,
   openAdjustRawModal,
@@ -162,7 +171,7 @@ import {
   openSelectiveResetModal,
   openSkuModal,
   openSkuTemplateModal
-} from "./modals.js?v=20261213a";
+} from "./modals.js?v=20261214a";
 
 const firebaseApp = initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(firebaseApp);
@@ -174,7 +183,7 @@ const TABS = [
   { id: "summary", label: "Summary", subtitle: "Live KPIs, plant section cards & alerts" },
   { id: "daily_log", label: "Daily Log", subtitle: "Auto-saving daily plant inventory, production, dispatches & orders" },
   { id: "inventory", label: "Finished Goods", subtitle: "Real-time SKU stock, cover & milling needs" },
-  { id: "snapshot", label: "Snapshot", subtitle: "Live Finished Goods inventory snapshot by plant section" },
+  { id: "snapshot", label: "Snapshot", subtitle: "Selectable multi-tab live snapshot customized per branch" },
   { id: "orders", label: "Orders", subtitle: "Customer orders & fulfillment tracking" },
   { id: "dispatched", label: "Dispatched", subtitle: "Delivery receipts, returns & gate holds" },
   { id: "schedule", label: "Schedule", subtitle: "Planned milling queue & priorities" },
@@ -233,6 +242,7 @@ const state = {
   inventoryStatusFilter: "ALL",
   inventorySubTab: "stock",
   fgSnapshotNote: "",
+  snapshotBranchSelections: normalizeSnapshotBranchSelections(),
   simLookbackDays: 14,
   simBufferPct: null,
   settingsHydrated: false,
@@ -410,6 +420,26 @@ async function commitOperationsInChunks(ops) {
 
 let dailyAutoSaveTimer = null;
 let lastAutoSaveDateSeen = todayIsoDate();
+
+function readSnapshotBranchSelections(ownerId) {
+  if (!ownerId) return normalizeSnapshotBranchSelections();
+  try {
+    const raw = localStorage.getItem(`10k_snapshot_branch_modules_${ownerId}`);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return normalizeSnapshotBranchSelections(parsed);
+  } catch (_) {
+    return normalizeSnapshotBranchSelections();
+  }
+}
+
+function writeSnapshotBranchSelections(ownerId, selectionsMap) {
+  const normalized = normalizeSnapshotBranchSelections(selectionsMap);
+  state.snapshotBranchSelections = normalized;
+  if (!ownerId) return;
+  try {
+    localStorage.setItem(`10k_snapshot_branch_modules_${ownerId}`, JSON.stringify(normalized));
+  } catch (_) {}
+}
 
 function readLocalDailyLogs(ownerId) {
   if (!ownerId) return [];
@@ -1193,6 +1223,7 @@ function subscribeWorkspace(ownerId, { persistChoice = false } = {}) {
   state.selectedOrderIds = new Set();
   state.savedDailyLogs = [];
   state.localDailyLogs = readLocalDailyLogs(ownerId);
+  state.snapshotBranchSelections = readSnapshotBranchSelections(ownerId);
   state.workspaceSync.membershipError = "";
   state.workspaceSync.collectionErrors = {};
   activeAiChat = null;
@@ -3573,7 +3604,7 @@ function render() {
   } else if (state.activeTab === "inventory") {
     viewRoot.innerHTML = renderInventoryTab(state, summaries, activeRole);
   } else if (state.activeTab === "snapshot") {
-    viewRoot.innerHTML = renderFinishedGoodsSnapshotView(state, summaries);
+    viewRoot.innerHTML = renderFinishedGoodsSnapshotView(state, summaries, kpis);
   } else if (state.activeTab === "orders") {
     viewRoot.innerHTML = renderOrdersTab(state, activeRole);
   } else if (state.activeTab === "dispatched") {
@@ -3608,7 +3639,7 @@ function render() {
     viewRoot.innerHTML = renderHistoryTab(state, activeRole);
   }
 
-  bindViewEvents(viewRoot, summaries, activeRole);
+  bindViewEvents(viewRoot, summaries, activeRole, kpis);
 
   if (activeSearchEl) {
     const newSearchEl = document.getElementById("tab-search");
@@ -3621,7 +3652,7 @@ function render() {
   }
 }
 
-function bindViewEvents(viewRoot, summaries, activeRole) {
+function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
   const ownerId = state.activeWorkspaceOwnerId;
 
   // Shared search
@@ -3700,7 +3731,7 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
   const sumEmailBtn = document.getElementById("summary-send-email-btn");
   if (sumEmailBtn) sumEmailBtn.onclick = () => openPlantReportEmailModal(buildTodayOrCurrentReport());
 
-  // Inventory actions, subtabs, Finished Goods Snapshot & simulator controls
+  // Inventory actions, subtabs, Multi-Tab Branch Snapshot & simulator controls
   viewRoot.querySelectorAll("[data-inv-subtab]").forEach((btn) => {
     btn.onclick = () => {
       state.inventorySubTab = btn.dataset.invSubtab;
@@ -3718,20 +3749,32 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
 
   const fgSnapshotFrame = document.getElementById("fg-snapshot-canvas-frame");
   if (fgSnapshotFrame) {
+    const activeSnapBranch = normalizeSnapshotBranchKey(state.sectionFilter || SNAPSHOT_ALL_BRANCH_KEY);
+    const buildActiveBranchPayload = (targetBranch = activeSnapBranch) => {
+      const cleanBranch = normalizeSnapshotBranchKey(targetBranch || activeSnapBranch);
+      const selectedModules = resolveSnapshotModulesForBranch(state.snapshotBranchSelections, cleanBranch);
+      return buildMultiTabBranchSnapshotPayload({
+        selectedBranch: cleanBranch,
+        selectedModules,
+        asOfDate: todayIsoDate(),
+        state,
+        summaries,
+        kpis
+      });
+    };
+
     let currentFgPayload = null;
     let currentFgCanvas = null;
     const drawFgSnapshot = () => {
-      currentFgPayload = buildFinishedGoodsSnapshotPayload(
-        summaries,
-        state.sectionFilter || "ALL",
-        todayIsoDate()
-      );
+      currentFgPayload = buildActiveBranchPayload(activeSnapBranch);
       currentFgCanvas = renderSnapshotToCanvas(currentFgPayload, state.fgSnapshotNote || "");
       fgSnapshotFrame.innerHTML = "";
       fgSnapshotFrame.appendChild(currentFgCanvas);
       const metaEl = document.getElementById("fg-snapshot-meta");
       if (metaEl) {
-        metaEl.textContent = `Finished Goods Snapshot (${currentFgCanvas.width}×${currentFgCanvas.height}) • Plant: ${state.sectionFilter || "ALL"}`;
+        const modCount = currentFgPayload.selectedModules?.length || 0;
+        const branchName = activeSnapBranch === SNAPSHOT_ALL_BRANCH_KEY ? "All Plants" : activeSnapBranch;
+        metaEl.textContent = `Snapshot (${currentFgCanvas.width}×${currentFgCanvas.height}) • Branch: ${branchName} • ${modCount} tab${modCount === 1 ? "" : "s"} selected`;
       }
     };
     drawFgSnapshot();
@@ -3742,6 +3785,76 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
         render();
       };
     });
+
+    viewRoot.querySelectorAll("[data-snap-module-toggle]").forEach((checkbox) => {
+      checkbox.onchange = () => {
+        const modId = checkbox.dataset.snapModuleToggle;
+        const currentList = resolveSnapshotModulesForBranch(state.snapshotBranchSelections, activeSnapBranch);
+        const nextSet = new Set(currentList);
+        if (checkbox.checked) nextSet.add(modId);
+        else nextSet.delete(modId);
+        const updatedMap = {
+          ...(state.snapshotBranchSelections || {}),
+          [activeSnapBranch]: normalizeSnapshotModulesList([...nextSet], { allowEmpty: true })
+        };
+        writeSnapshotBranchSelections(ownerId, updatedMap);
+        render();
+      };
+    });
+
+    const selectAllSnapBtn = document.getElementById("snap-select-all-btn");
+    if (selectAllSnapBtn) {
+      selectAllSnapBtn.onclick = () => {
+        const updatedMap = {
+          ...(state.snapshotBranchSelections || {}),
+          [activeSnapBranch]: SNAPSHOT_TAB_OPTIONS.map((t) => t.id)
+        };
+        writeSnapshotBranchSelections(ownerId, updatedMap);
+        render();
+        showToast(`All ${SNAPSHOT_TAB_OPTIONS.length} tabs enabled for ${activeSnapBranch === "ALL" ? "All Plants" : activeSnapBranch}.`);
+      };
+    }
+
+    const fgOnlySnapBtn = document.getElementById("snap-fg-only-btn");
+    if (fgOnlySnapBtn) {
+      fgOnlySnapBtn.onclick = () => {
+        const updatedMap = {
+          ...(state.snapshotBranchSelections || {}),
+          [activeSnapBranch]: ["finished_goods"]
+        };
+        writeSnapshotBranchSelections(ownerId, updatedMap);
+        render();
+        showToast(`Showing Finished Goods only on ${activeSnapBranch === "ALL" ? "All Plants" : activeSnapBranch}.`);
+      };
+    }
+
+    const applyAllBranchesBtn = document.getElementById("snap-apply-all-branches-btn");
+    if (applyAllBranchesBtn) {
+      applyAllBranchesBtn.onclick = () => {
+        const activeModules = resolveSnapshotModulesForBranch(state.snapshotBranchSelections, activeSnapBranch);
+        const allKeys = getSnapshotBranchKeys(availableSummarySections(summaries));
+        const updatedMap = {};
+        for (const key of allKeys) {
+          updatedMap[key] = [...activeModules];
+        }
+        writeSnapshotBranchSelections(ownerId, updatedMap);
+        render();
+        showToast(`Applied ${activeModules.length} selected tab(s) to all branches.`);
+      };
+    }
+
+    const resetBranchSnapBtn = document.getElementById("snap-reset-branch-btn");
+    if (resetBranchSnapBtn) {
+      resetBranchSnapBtn.onclick = () => {
+        const updatedMap = {
+          ...(state.snapshotBranchSelections || {}),
+          [activeSnapBranch]: getDefaultSnapshotModulesForBranch(activeSnapBranch)
+        };
+        writeSnapshotBranchSelections(ownerId, updatedMap);
+        render();
+        showToast(`Reset ${activeSnapBranch === "ALL" ? "All Plants" : activeSnapBranch} snapshot selection to default.`);
+      };
+    }
 
     const noteInput = document.getElementById("fg-snapshot-note");
     if (noteInput) {
@@ -3757,7 +3870,7 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
         if (!currentFgCanvas) drawFgSnapshot();
         try {
           await copySnapshotImageToClipboard(currentFgCanvas);
-          showToast("Finished goods snapshot image copied to clipboard.");
+          showToast("Snapshot image copied to clipboard.");
         } catch (err) {
           showToast(err?.message || "Unable to copy snapshot image.");
         }
@@ -3780,26 +3893,20 @@ function bindViewEvents(viewRoot, summaries, activeRole) {
     const msgBtn = document.getElementById("fg-snap-messenger-btn");
     if (msgBtn) {
       msgBtn.onclick = () => {
-        const snapPlants = availableSummarySections(summaries);
-        const filteredSum = summaries.filter(
-          (s) => (state.sectionFilter || "ALL") === "ALL" || s.sku?.section === state.sectionFilter
+        const snapPlants = getSnapshotBranchKeys(availableSummarySections(summaries)).filter(
+          (k) => k !== SNAPSHOT_ALL_BRANCH_KEY
         );
-        const totalBags = filteredSum.reduce((sum, r) => sum + Math.max(0, Number(r.availableBags || 0)), 0);
-        const totalKg = filteredSum.reduce((sum, r) => sum + Math.max(0, Number(r.availableStockKg || 0)), 0);
+        const activePayload = buildActiveBranchPayload(activeSnapBranch);
         openMessengerShareModal({
-          title: "Send Finished Goods Snapshot to Messenger",
-          defaultText: `10K Agri Feeds – Bulacan Plant\nFinished Goods Snapshot (${todayIsoDate()})\nPlant: ${state.sectionFilter || "ALL"}\nAvailable: ${Math.round(totalBags).toLocaleString("en-US")} bags (${Number(totalKg).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} kg)`,
+          title: "Send Branch Snapshot to Messenger",
+          defaultText: `10K Agri Feeds – Bulacan Plant\n${activePayload.subtitle}\n${activePayload.kpiSummary || ""}`,
           initialMode: "snapshot",
           initialFormat: "PDF",
           snapshotPlantOptions: snapPlants,
           onBuildSnapshotPayload: (targetPlant) =>
-            buildFinishedGoodsSnapshotPayload(
-              summaries,
-              targetPlant || state.sectionFilter || "ALL",
-              todayIsoDate()
-            ),
+            buildActiveBranchPayload(targetPlant || activeSnapBranch),
           onDownloadFile: async () => {
-            const p = buildFinishedGoodsSnapshotPayload(summaries, state.sectionFilter || "ALL", todayIsoDate());
+            const p = buildActiveBranchPayload(activeSnapBranch);
             const c = renderSnapshotToCanvas(p, state.fgSnapshotNote || "");
             await downloadSnapshotJpeg(c, p.fileName);
           },

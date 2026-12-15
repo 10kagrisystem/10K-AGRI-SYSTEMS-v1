@@ -2835,6 +2835,86 @@ export function availableSummarySections(summaries = []) {
   return orderedSectionsForNames((summaries || []).map((s) => s.sku?.section));
 }
 
+export const SNAPSHOT_ALL_BRANCH_KEY = "ALL";
+export const SNAPSHOT_DEFAULT_MODULES = ["finished_goods"];
+export const SNAPSHOT_TAB_OPTIONS = [
+  { id: "finished_goods", label: "Finished Goods", shortLabel: "Finished Goods", group: "Inventory" },
+  { id: "orders", label: "Orders", shortLabel: "Orders", group: "Operations" },
+  { id: "dispatched", label: "Dispatched", shortLabel: "Dispatched", group: "Operations" },
+  { id: "schedule", label: "Schedule", shortLabel: "Schedule", group: "Operations" },
+  { id: "recovery", label: "Recovery & Logs", shortLabel: "Recovery", group: "Operations" },
+  { id: "raw_materials", label: "Raw Materials", shortLabel: "Raw Materials", group: "Inventory" },
+  { id: "feed_bom", label: "Feed BOM", shortLabel: "Feed BOM", group: "Inventory" },
+  { id: "reprocess", label: "Reprocess", shortLabel: "Reprocess", group: "Inventory" },
+  { id: "customers", label: "Customers", shortLabel: "Customers", group: "Operations" },
+  { id: "reports", label: "Reports", shortLabel: "Reports", group: "Insights" },
+  { id: "agri_bot", label: "10K Agri bot", shortLabel: "10K Agri bot", group: "Insights" },
+  { id: "team_access", label: "Team & Access", shortLabel: "Team & Access", group: "Workspace" },
+  { id: "history", label: "History", shortLabel: "History", group: "Workspace" }
+];
+
+const SNAPSHOT_TAB_ORDER = SNAPSHOT_TAB_OPTIONS.map((t) => t.id);
+const SNAPSHOT_TAB_META_BY_ID = new Map(SNAPSHOT_TAB_OPTIONS.map((t) => [t.id, t]));
+
+export function normalizeSnapshotBranchKey(branch = SNAPSHOT_ALL_BRANCH_KEY) {
+  const raw = String(branch || "").trim();
+  if (!raw || raw.toUpperCase() === SNAPSHOT_ALL_BRANCH_KEY) return SNAPSHOT_ALL_BRANCH_KEY;
+  const canonical = PLANT_SECTIONS.find((sec) => sec.toLowerCase() === raw.toLowerCase());
+  return canonical || raw;
+}
+
+export function getSnapshotBranchKeys(extraSections = []) {
+  return [SNAPSHOT_ALL_BRANCH_KEY, ...orderedSectionsForNames([...PLANT_SECTIONS, ...(extraSections || [])])];
+}
+
+export function getDefaultSnapshotModulesForBranch(_branch = SNAPSHOT_ALL_BRANCH_KEY) {
+  return [...SNAPSHOT_DEFAULT_MODULES];
+}
+
+export function normalizeSnapshotModulesList(modules, { allowEmpty = false } = {}) {
+  const inputSet = new Set(
+    (Array.isArray(modules) ? modules : [])
+      .map((m) => String(m || "").trim())
+      .filter((id) => SNAPSHOT_TAB_META_BY_ID.has(id))
+  );
+  const ordered = SNAPSHOT_TAB_ORDER.filter((id) => inputSet.has(id));
+  if (!allowEmpty && ordered.length === 0) {
+    return [...SNAPSHOT_DEFAULT_MODULES];
+  }
+  return ordered;
+}
+
+export function normalizeSnapshotBranchSelections(rawMap = {}, extraBranches = []) {
+  const source = rawMap && typeof rawMap === "object" ? rawMap : {};
+  const result = {};
+  const branchKeys = getSnapshotBranchKeys([...Object.keys(source), ...(extraBranches || [])]);
+
+  for (const key of branchKeys) {
+    const normalizedKey = normalizeSnapshotBranchKey(key);
+    const matchingKey = Object.keys(source).find(
+      (k) => normalizeSnapshotBranchKey(k).toLowerCase() === normalizedKey.toLowerCase()
+    );
+    if (matchingKey !== undefined && Array.isArray(source[matchingKey])) {
+      result[normalizedKey] = normalizeSnapshotModulesList(source[matchingKey], { allowEmpty: true });
+    } else {
+      result[normalizedKey] = getDefaultSnapshotModulesForBranch(normalizedKey);
+    }
+  }
+  return result;
+}
+
+export function resolveSnapshotModulesForBranch(selectionsMap = {}, branch = SNAPSHOT_ALL_BRANCH_KEY) {
+  const key = normalizeSnapshotBranchKey(branch);
+  const source = selectionsMap && typeof selectionsMap === "object" ? selectionsMap : {};
+  const matchingKey = Object.keys(source).find(
+    (k) => normalizeSnapshotBranchKey(k).toLowerCase() === key.toLowerCase()
+  );
+  if (matchingKey !== undefined && Array.isArray(source[matchingKey])) {
+    return normalizeSnapshotModulesList(source[matchingKey], { allowEmpty: true });
+  }
+  return getDefaultSnapshotModulesForBranch(key);
+}
+
 export function buildFinishedGoodsSnapshotPayload(
   summaries = [],
   sectionFilter = "ALL",
@@ -2891,6 +2971,622 @@ export function buildFinishedGoodsSnapshotPayload(
     kpiSummary: `Available: ${formatBags(totalBags)} bags (${formatKg(totalKg)} kg)`,
     tables,
     fileName: `Bulacan_Finished_Goods_Snapshot_${plantSlug}_${asOfDate}_${stamp}.jpg`
+  };
+}
+
+export function buildMultiTabBranchSnapshotPayload({
+  selectedBranch = SNAPSHOT_ALL_BRANCH_KEY,
+  selectedModules = SNAPSHOT_DEFAULT_MODULES,
+  asOfDate = todayIsoDate(),
+  state = {},
+  summaries = [],
+  kpis = null,
+  now = new Date()
+} = {}) {
+  const activeBranch = normalizeSnapshotBranchKey(selectedBranch);
+  const cleanModules = normalizeSnapshotModulesList(selectedModules, { allowEmpty: true });
+  const isAll = activeBranch === SNAPSHOT_ALL_BRANCH_KEY;
+  const branchLower = activeBranch.toLowerCase();
+  const invDayTag = asOfDate === todayIsoDate(now) ? "TODAY" : asOfDate;
+
+  const skus = Array.isArray(state.skus) ? state.skus : [];
+  const orders = Array.isArray(state.orders) ? state.orders : [];
+  const dispatches = Array.isArray(state.dispatches) ? state.dispatches : [];
+  const schedules = Array.isArray(state.schedules) ? state.schedules : [];
+  const batches = Array.isArray(state.batches) ? state.batches : [];
+  const rawMaterials = Array.isArray(state.rawMaterials) ? state.rawMaterials : [];
+  const boms = Array.isArray(state.boms) ? state.boms : [];
+  const reprocessItems = Array.isArray(state.reprocessItems) ? state.reprocessItems : [];
+  const customers = Array.isArray(state.customers) ? state.customers : [];
+  const breadcrumbs = Array.isArray(state.breadcrumbs) ? state.breadcrumbs : [];
+  const teamMembers = Array.isArray(state.teamMembers) ? state.teamMembers : [];
+  const workspaceInvites = Array.isArray(state.workspaceInvites) ? state.workspaceInvites : [];
+
+  const productSectionMap = new Map();
+  const productBagWtMap = new Map();
+  for (const sku of skus) {
+    const key = String(sku.productName || "").trim().toLowerCase();
+    if (key && sku.section) productSectionMap.set(key, sku.section);
+    if (key && Number(sku.standardBagWeightKg || 0) > 0) {
+      productBagWtMap.set(key, Number(sku.standardBagWeightKg));
+    }
+  }
+  const resolveSection = (recordSection, productName) => {
+    const sec = String(recordSection || "").trim();
+    if (sec) return sec;
+    return productSectionMap.get(String(productName || "").trim().toLowerCase()) || "";
+  };
+  const matchesBranch = (recordSection, productName) => {
+    if (isAll) return true;
+    const sec = resolveSection(recordSection, productName);
+    return sec.toLowerCase() === branchLower;
+  };
+
+  const capRows = (rows, limit, pluralLabel) => {
+    if (rows.length <= limit) return rows;
+    return [
+      ...rows.slice(0, limit),
+      {
+        label: `... +${rows.length - limit} more ${pluralLabel} (see app tab for full list)`,
+        value: `+${rows.length - limit}`
+      }
+    ];
+  };
+
+  const tables = [];
+  const kpiParts = [];
+  const moduleCounts = {};
+
+  if (cleanModules.length === 0) {
+    tables.push({
+      leftHeader: `BRANCH SNAPSHOT • ${isAll ? "ALL PLANTS" : activeBranch.toUpperCase()}`,
+      rightHeaderTop: "SELECTED",
+      rightHeaderBottom: "TABS",
+      rows: [{ label: "No tabs selected for this branch — check one or more tabs above", value: "0 tabs" }],
+      totalLabel: "BRANCH SELECTION",
+      totalValue: "0 tabs selected"
+    });
+  }
+
+  for (const modId of cleanModules) {
+    if (modId === "finished_goods") {
+      const filteredSummaries = (summaries || []).filter((s) =>
+        matchesBranch(s.sku?.section || s.section, s.sku?.productName || s.productName)
+      );
+      moduleCounts.finished_goods = filteredSummaries.length;
+      const totalBags = filteredSummaries.reduce((sum, r) => sum + Math.max(0, Number(r.availableBags || 0)), 0);
+      const totalKg = filteredSummaries.reduce((sum, r) => sum + Math.max(0, Number(r.availableStockKg || 0)), 0);
+      kpiParts.push(`Stock: ${formatBags(totalBags)}b (${formatKg(totalKg)} kg)`);
+
+      if (!filteredSummaries.length) {
+        tables.push({
+          leftHeader: `${isAll ? "FINISHED GOODS" : `${activeBranch.toUpperCase()} STOCK`}`,
+          rightHeaderTop: "AVAILABLE",
+          rightHeaderBottom: `INVENTORY (${invDayTag})`,
+          rows: [{ label: "No finished goods SKUs in this branch", value: "0" }],
+          totalLabel: "TOTAL AVAILABLE",
+          totalValue: "0 bags (0.00 kg)"
+        });
+      } else {
+        const fgPayload = buildFinishedGoodsSnapshotPayload(summaries, activeBranch, asOfDate, now);
+        tables.push(...fgPayload.tables);
+      }
+      continue;
+    }
+
+    if (modId === "orders") {
+      const branchOrders = [...orders]
+        .filter((o) => matchesBranch(o.section, o.productName))
+        .sort((a, b) => {
+          const isOpenA = a.status === "Open" || a.status === "Partially Dispatched" ? 0 : 1;
+          const isOpenB = b.status === "Open" || b.status === "Partially Dispatched" ? 0 : 1;
+          if (isOpenA !== isOpenB) return isOpenA - isOpenB;
+          const scoreA = (a.rushOrder ? 2 : 0) + (a.priority ? 1 : 0);
+          const scoreB = (b.rushOrder ? 2 : 0) + (b.priority ? 1 : 0);
+          if (scoreA !== scoreB) return scoreB - scoreA;
+          return String(a.dueDate || "").localeCompare(String(b.dueDate || ""));
+        });
+      const openOrders = branchOrders.filter(
+        (o) => o.status === "Open" || o.status === "Partially Dispatched"
+      );
+      moduleCounts.orders = branchOrders.length;
+
+      let openRemKg = 0;
+      let openRemBags = 0;
+      const rows = branchOrders.map((o) => {
+        const totalKg = Math.max(0, Number(o.totalWeightKg || 0));
+        const dispKg = Math.max(0, Number(o.dispatchedWeightKg || 0));
+        const remKg = Math.max(0, totalKg - dispKg);
+        const prodKey = String(o.productName || "").trim().toLowerCase();
+        const bagWt = Math.max(1, Number(o.bagWeightKg || productBagWtMap.get(prodKey) || 25));
+        const orderedBags = Number(o.orderedBags || (bagWt > 0 ? totalKg / bagWt : 0));
+        const remBags = bagWt > 0 ? remKg / bagWt : 0;
+        if (o.status === "Open" || o.status === "Partially Dispatched") {
+          openRemKg += remKg;
+          openRemBags += remBags;
+        }
+        const tags = [];
+        if (o.rushOrder) tags.push("RUSH");
+        if (o.priority) tags.push("PRIORITY");
+        const tagText = tags.length ? ` [${tags.join(" • ")}]` : "";
+        const sec = resolveSection(o.section, o.productName);
+        return {
+          label: `${o.orderCode || "PO"}${tagText} • ${o.customer || "Customer"}\n${displayProductNameForSection(o.productName, sec)} (${formatBags(orderedBags)}b / ${formatKg(totalKg)} kg) • Due: ${o.dueDate || "—"}`,
+          value: `${formatBags(remBags)} bags\n(${formatKg(remKg)} kg • ${o.status || "Open"})`
+        };
+      });
+
+      kpiParts.push(`Orders: ${openOrders.length} open (${formatBags(openRemBags)}b / ${formatKg(openRemKg)} kg)`);
+      tables.push({
+        leftHeader: `ORDERS (${branchOrders.length})${isAll ? "" : ` • ${activeBranch.toUpperCase()}`}`,
+        rightHeaderTop: "REMAINING",
+        rightHeaderBottom: "BAGS / KG",
+        rows: rows.length ? capRows(rows, 22, "orders") : [{ label: "No customer orders for this branch", value: "0" }],
+        totalLabel: `OPEN ORDERS (${openOrders.length})`,
+        totalValue: `${formatBags(openRemBags)} bags (${formatKg(openRemKg)} kg)`
+      });
+      continue;
+    }
+
+    if (modId === "dispatched") {
+      const branchDispatches = [...dispatches]
+        .filter((d) => matchesBranch(d.sourcePlant, d.productName))
+        .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+      moduleCounts.dispatched = branchDispatches.length;
+
+      let totalNetKg = 0;
+      let totalDispBags = 0;
+      const rows = branchDispatches.map((d) => {
+        const netKg = effectiveDispatchWeightKg(d);
+        const prodKey = String(d.productName || "").trim().toLowerCase();
+        const bagWt = Math.max(1, Number(d.bagWeightKg || productBagWtMap.get(prodKey) || 25));
+        const netBags = Math.max(0, Number(d.bagsDispatched || 0) - Number(d.returnedBags || 0));
+        const bagsVal = d.returnConfirmed ? netBags : Number(d.bagsDispatched || (bagWt > 0 ? netKg / bagWt : 0));
+        totalNetKg += netKg;
+        totalDispBags += bagsVal;
+        const fleet = [d.driverName, d.truckNumber].map((v) => String(v || "").trim()).filter(Boolean).join(" / ");
+        const sec = resolveSection(d.sourcePlant, d.productName);
+        return {
+          label: `DR ${d.drReference || "—"} • ${d.customer || "Walk-in"}\n${displayProductNameForSection(d.productName, sec)} • ${d.date || "—"}${fleet ? ` • ${fleet}` : ""}`,
+          value: `${formatBags(bagsVal)} bags\n(${formatKg(netKg)} kg • ${resolvedDispatchStatus(d)})`
+        };
+      });
+
+      kpiParts.push(`Dispatched: ${branchDispatches.length} trips (${formatBags(totalDispBags)}b)`);
+      tables.push({
+        leftHeader: `DISPATCHED (${branchDispatches.length})${isAll ? "" : ` • ${activeBranch.toUpperCase()}`}`,
+        rightHeaderTop: "DISPATCHED",
+        rightHeaderBottom: "BAGS / KG",
+        rows: rows.length ? capRows(rows, 22, "dispatches") : [{ label: "No dispatches recorded for this branch", value: "0" }],
+        totalLabel: `TOTAL DISPATCHED (${branchDispatches.length})`,
+        totalValue: `${formatBags(totalDispBags)} bags (${formatKg(totalNetKg)} kg)`
+      });
+      continue;
+    }
+
+    if (modId === "schedule") {
+      const branchSchedules = [...schedules]
+        .filter((s) => matchesBranch(s.section, s.productName))
+        .sort((a, b) => String(a.scheduledDate || "").localeCompare(String(b.scheduledDate || "")));
+      moduleCounts.schedule = branchSchedules.length;
+
+      const activeRuns = branchSchedules.filter((s) => s.status === "Scheduled" || s.status === "In Progress");
+      const totalTargetBags = branchSchedules.reduce((sum, s) => sum + Number(s.targetBags || 0), 0);
+      const totalTargetKg = branchSchedules.reduce((sum, s) => sum + Number(s.expectedWeightKg || 0), 0);
+      const activeBags = activeRuns.reduce((sum, s) => sum + Number(s.targetBags || 0), 0);
+
+      const rows = branchSchedules.map((s) => {
+        const codes = [
+          ...(Array.isArray(s.linkedOrderCodes) ? s.linkedOrderCodes : []),
+          s.linkedOrderCode
+        ]
+          .map((c) => String(c || "").trim())
+          .filter(Boolean);
+        const poNote = codes.length ? ` • POs: ${[...new Set(codes)].join(", ")}` : "";
+        const remarksNote = s.lineRemarks ? ` • ${s.lineRemarks}` : "";
+        return {
+          label: `${s.scheduledDate || "—"} • ${s.section || "—"}\n${displayProductNameForSection(s.productName, s.section)} • ${s.priority || "Order-Driven"}${remarksNote}${poNote}`,
+          value: `${formatBags(s.targetBags)} bags\n(${formatKg(s.expectedWeightKg)} kg • ${s.status || "Scheduled"})`
+        };
+      });
+
+      kpiParts.push(`Schedule: ${activeRuns.length} active (${formatBags(activeBags)}b)`);
+      tables.push({
+        leftHeader: `SCHEDULE (${branchSchedules.length})${isAll ? "" : ` • ${activeBranch.toUpperCase()}`}`,
+        rightHeaderTop: "TARGET",
+        rightHeaderBottom: "BAGS / STATUS",
+        rows: rows.length ? capRows(rows, 22, "scheduled runs") : [{ label: "No scheduled milling runs for this branch", value: "0" }],
+        totalLabel: `TOTAL SCHEDULED (${branchSchedules.length})`,
+        totalValue: `${formatBags(totalTargetBags)} bags (${formatKg(totalTargetKg)} kg)`
+      });
+      continue;
+    }
+
+    if (modId === "recovery") {
+      const branchBatches = [...batches]
+        .filter((b) => matchesBranch(b.section, b.productName))
+        .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+      moduleCounts.recovery = branchBatches.length;
+
+      const totalBags = branchBatches.reduce((sum, b) => sum + Number(b.bagsProduced || 0), 0);
+      const totalExpKg = branchBatches.reduce((sum, b) => sum + Number(b.expectedWeightKg || 0), 0);
+      const totalRecKg = branchBatches.reduce((sum, b) => sum + Number(b.actualRecoveredKg || 0), 0);
+      const avgPct = totalExpKg > 0 ? (totalRecKg / totalExpKg) * 100 : 100;
+
+      const rows = branchBatches.map((b) => ({
+        label: `${b.date || "—"} • ${b.section || ""} • ${displayProductNameForSection(b.productName, b.section)}\nExp: ${formatKg(b.expectedWeightKg)} kg • Rec: ${Number(b.recoveryPct || 100).toFixed(1)}% • Var: ${formatKg(b.varianceKg)} kg${b.remarks ? ` • ${b.remarks}` : ""}`,
+        value: `${formatBags(b.bagsProduced)} bags\n(${formatKg(b.actualRecoveredKg)} kg)`
+      }));
+
+      kpiParts.push(`Recovery: ${formatBags(totalBags)}b (${avgPct.toFixed(1)}%)`);
+      tables.push({
+        leftHeader: `RECOVERY & LOGS (${branchBatches.length})${isAll ? "" : ` • ${activeBranch.toUpperCase()}`}`,
+        rightHeaderTop: "RECOVERED",
+        rightHeaderBottom: "BAGS / KG",
+        rows: rows.length ? capRows(rows, 22, "batches") : [{ label: "No production batches logged for this branch", value: "0" }],
+        totalLabel: `TOTAL PRODUCED (${branchBatches.length})`,
+        totalValue: `${formatBags(totalBags)} bags (${formatKg(totalRecKg)} kg • ${avgPct.toFixed(1)}%)`
+      });
+      continue;
+    }
+
+    if (modId === "raw_materials") {
+      const allForecasts = computeRawMaterialForecasts({
+        materials: rawMaterials,
+        batches,
+        schedules,
+        boms,
+        lookbackDays: Number(state.simLookbackDays || 14),
+        demandMultiplier: Number(state.rawDemandMultiplier || 1.0),
+        includeScheduledDemand: Boolean(state.rawIncludeScheduled),
+        leadTimeOverrideDays: state.rawLeadOverrideDays || null
+      });
+      let scopedForecasts = allForecasts;
+      let scopeNote = "PLANT-WIDE STOCK";
+      if (!isAll) {
+        const branchBoms = boms.filter((bom) => matchesBranch(bom.section, bom.productName));
+        if (branchBoms.length > 0) {
+          const matIdSet = new Set();
+          const matNameSet = new Set();
+          for (const bom of branchBoms) {
+            for (const line of bom.lines || []) {
+              if (line.materialId) matIdSet.add(line.materialId);
+              if (line.materialName) matNameSet.add(String(line.materialName).trim().toLowerCase());
+            }
+          }
+          const matched = allForecasts.filter(
+            (f) =>
+              matIdSet.has(f.material.id) ||
+              matNameSet.has(String(f.material.name || "").trim().toLowerCase())
+          );
+          if (matched.length > 0) {
+            scopedForecasts = matched;
+            scopeNote = `${activeBranch.toUpperCase()} BOM`;
+          }
+        }
+      }
+      moduleCounts.raw_materials = scopedForecasts.length;
+
+      const urgentCount = scopedForecasts.filter((f) => f.status !== "Healthy").length;
+      const totalStockKg = scopedForecasts.reduce((sum, f) => sum + Math.max(0, Number(f.material.currentStockKg || 0)), 0);
+      const rows = scopedForecasts.map((f) => ({
+        label: `${f.material.name} [${f.movementTag}]\n${f.projectedRunOutLabel} • Min: ${formatKg(f.material.reorderThresholdKg)} kg • Restock: +${formatKg(f.recommendedRestockKg)} kg`,
+        value: `${formatKg(f.material.currentStockKg)} kg\n(${f.status})`
+      }));
+
+      kpiParts.push(`Raw: ${urgentCount} alerts / ${scopedForecasts.length}`);
+      tables.push({
+        leftHeader: `RAW MATERIALS (${scopedForecasts.length}) • ${scopeNote}`,
+        rightHeaderTop: "ON HAND",
+        rightHeaderBottom: "KG / STATUS",
+        rows: rows.length ? capRows(rows, 24, "materials") : [{ label: "No raw materials tracked", value: "0 kg" }],
+        totalLabel: `TOTAL RAW (${urgentCount} ALERTS)`,
+        totalValue: `${formatKg(totalStockKg)} kg on hand`
+      });
+      continue;
+    }
+
+    if (modId === "feed_bom") {
+      const matById = new Map(rawMaterials.map((m) => [m.id, m]));
+      const matByName = new Map(rawMaterials.map((m) => [String(m.name || "").trim().toLowerCase(), m]));
+      const scaleOverrideKg = state.bomBatchScaleKg ? Math.max(1, Number(state.bomBatchScaleKg)) : null;
+      const branchBoms = boms.filter((bom) => matchesBranch(bom.section, bom.productName));
+      moduleCounts.feed_bom = branchBoms.length;
+
+      let readyFormulas = 0;
+      const rows = branchBoms.map((bom) => {
+        const effectiveBase = scaleOverrideKg || Number(bom.batchBaseKg || 1000);
+        let macroPct = 0;
+        let microPct = 0;
+        let minBatches = Infinity;
+        for (const l of bom.lines || []) {
+          const pct = Number(l.inclusionPct || 0);
+          const reqKg = (effectiveBase * pct) / 100;
+          const nameLower = String(l.materialName || "").trim().toLowerCase();
+          const mat = matById.get(l.materialId) || matByName.get(nameLower);
+          const sector = inferMaterialSector(mat || { name: l.materialName, category: l.category, supplierName: l.notes });
+          if (sector.isMicro) microPct += pct;
+          else macroPct += pct;
+          const onHand = mat ? Number(mat.currentStockKg || 0) : 0;
+          const maxB = reqKg > 0 ? Math.floor(onHand / reqKg) : 999;
+          if (maxB < minBatches) minBatches = maxB;
+        }
+        const readyBatches = Number.isFinite(minBatches) ? minBatches : 0;
+        if (readyBatches >= 1) readyFormulas += 1;
+        const readinessLabel = readyBatches >= 3 ? "Healthy" : readyBatches >= 1 ? "Low Watch" : "Short";
+        return {
+          label: `${displayProductNameForSection(bom.productName, bom.section)} [${bom.section || "—"}]\nBatch ${formatKg(effectiveBase)} kg • ${(bom.lines || []).length} ingr (Macro ${macroPct.toFixed(0)}% / Micro ${microPct.toFixed(0)}%)`,
+          value: `${readyBatches} batches\n(${readinessLabel})`
+        };
+      });
+
+      kpiParts.push(`BOM: ${readyFormulas}/${branchBoms.length} ready`);
+      tables.push({
+        leftHeader: `FEED BOM (${branchBoms.length})${isAll ? "" : ` • ${activeBranch.toUpperCase()}`}`,
+        rightHeaderTop: "READINESS",
+        rightHeaderBottom: "MAX BATCHES",
+        rows: rows.length ? capRows(rows, 20, "formulas") : [{ label: "No Feed BOM formulas in this branch", value: "0" }],
+        totalLabel: "READY TO MILL",
+        totalValue: `${readyFormulas} / ${branchBoms.length} formulas`
+      });
+      continue;
+    }
+
+    if (modId === "reprocess") {
+      const branchReprocess = [...reprocessItems]
+        .filter((r) => matchesBranch(r.section, r.productName))
+        .sort((a, b) => String(b.returnedDate || "").localeCompare(String(a.returnedDate || "")));
+      moduleCounts.reprocess = branchReprocess.length;
+
+      const pendingItems = branchReprocess.filter(
+        (r) => !r.flaggedToInventory && String(r.status || "").toLowerCase() !== "damaged"
+      );
+      const pendingBags = pendingItems.reduce((sum, r) => sum + Number(r.returnedBags || 0), 0);
+      const totalRetKg = branchReprocess.reduce((sum, r) => sum + Number(r.returnedWeightKg || 0), 0);
+
+      const rows = branchReprocess.map((r) => ({
+        label: `${r.returnedDate || "—"} • ${displayProductNameForSection(r.productName, r.section)}\n${r.returnReason || "Returned"}${r.fastActionNeeded ? " [FAST ACTION]" : ""}${r.drReference ? ` • DR ${r.drReference}` : ""}`,
+        value: `${formatBags(r.returnedBags)} bags\n(${formatKg(r.returnedWeightKg)} kg • ${r.status || "Pending"})`
+      }));
+
+      kpiParts.push(`Reprocess: ${pendingItems.length} pending`);
+      tables.push({
+        leftHeader: `REPROCESS (${branchReprocess.length})${isAll ? "" : ` • ${activeBranch.toUpperCase()}`}`,
+        rightHeaderTop: "RETURNED",
+        rightHeaderBottom: "BAGS / STATUS",
+        rows: rows.length ? capRows(rows, 20, "reprocess items") : [{ label: "No reprocess items in this branch", value: "0" }],
+        totalLabel: `PENDING (${pendingItems.length})`,
+        totalValue: `${formatBags(pendingBags)} bags (${formatKg(totalRetKg)} kg total)`
+      });
+      continue;
+    }
+
+    if (modId === "customers") {
+      const branchOrders = orders.filter((o) => matchesBranch(o.section, o.productName));
+      const branchDispatches = dispatches.filter((d) => matchesBranch(d.sourcePlant, d.productName));
+      const activeCustNames = new Set(
+        [...branchOrders, ...branchDispatches]
+          .map((row) => String(row.customer || "").trim().toLowerCase())
+          .filter(Boolean)
+      );
+      const scopedCustomers = isAll
+        ? customers
+        : customers.filter((c) => activeCustNames.has(String(c.name || "").trim().toLowerCase()));
+      moduleCounts.customers = scopedCustomers.length;
+
+      let withOpenCount = 0;
+      const rows = scopedCustomers.map((c) => {
+        const custKey = String(c.name || "").trim().toLowerCase();
+        const custOpenOrders = branchOrders.filter(
+          (o) =>
+            String(o.customer || "").trim().toLowerCase() === custKey &&
+            (o.status === "Open" || o.status === "Partially Dispatched")
+        );
+        if (custOpenOrders.length > 0) withOpenCount += 1;
+        const openKg = custOpenOrders.reduce(
+          (sum, o) => sum + Math.max(0, Number(o.totalWeightKg || 0) - Number(o.dispatchedWeightKg || 0)),
+          0
+        );
+        const dispKg = branchDispatches
+          .filter((d) => String(d.customer || "").trim().toLowerCase() === custKey)
+          .reduce((sum, d) => sum + effectiveDispatchWeightKg(d), 0);
+        return {
+          label: `${c.name}${c.priority ? " [PRIORITY]" : ""}\n${custOpenOrders.length} open POs (${formatKg(openKg)} kg rem)${c.notes ? ` • ${c.notes}` : ""}`,
+          value: `${formatKg(dispKg)} kg\n(dispatched)`
+        };
+      });
+
+      kpiParts.push(`Customers: ${scopedCustomers.length}`);
+      tables.push({
+        leftHeader: `CUSTOMERS (${scopedCustomers.length})${isAll ? "" : ` • ${activeBranch.toUpperCase()}`}`,
+        rightHeaderTop: "DISPATCHED",
+        rightHeaderBottom: "KG",
+        rows: rows.length ? capRows(rows, 22, "customers") : [{ label: "No customers active in this branch", value: "0" }],
+        totalLabel: `CUSTOMERS (${scopedCustomers.length})`,
+        totalValue: `${withOpenCount} with open POs`
+      });
+      continue;
+    }
+
+    if (modId === "reports") {
+      const report = buildPlantReport({
+        startDate: asOfDate,
+        endDate: asOfDate,
+        sectionFilter: activeBranch,
+        includedSections: REPORT_SECTION_OPTIONS,
+        skus,
+        batches,
+        dispatches,
+        orders,
+        schedules,
+        summaries
+      });
+      moduleCounts.reports = 5;
+      tables.push({
+        leftHeader: `REPORTS DIGEST (${asOfDate})${isAll ? "" : ` • ${activeBranch.toUpperCase()}`}`,
+        rightHeaderTop: "SUMMARY",
+        rightHeaderBottom: "METRICS",
+        rows: [
+          {
+            label: `Available Stock (${report.filteredSummaries.length} SKUs)`,
+            value: `${formatBags(report.totalAvailableBags)} bags\n(${formatKg(report.totalAvailableStockKg)} kg)`
+          },
+          {
+            label: `Active Open Orders (${report.activeOpenOrders.length} POs)`,
+            value: `${formatKg(report.totalOpenOrdersKg)} kg`
+          },
+          {
+            label: `Scheduled Milling Runs (${report.filteredSchedules.length})`,
+            value: `${formatBags(report.scheduledQueueBags)} bags\n(${report.scheduledActiveCount || 0} active)`
+          },
+          {
+            label: `Dispatched (${report.filteredDispatches.length} trips)`,
+            value: `${formatKg(report.totalDispatchedKg)} kg\n(${report.deliveredCount} Del / ${report.heldCount} Held)`
+          },
+          {
+            label: `Production Recovery (${report.filteredBatches.length} batches)`,
+            value: `${formatBags(report.totalProducedBags)} bags\n(${Number(report.avgRecoveryPct || 100).toFixed(1)}% avg)`
+          }
+        ],
+        totalLabel: `REPORT SCOPE: ${activeBranch}`,
+        totalValue: `Date ${asOfDate}`
+      });
+      continue;
+    }
+
+    if (modId === "agri_bot") {
+      const branchSummaries = (summaries || []).filter((s) =>
+        matchesBranch(s.sku?.section || s.section, s.sku?.productName || s.productName)
+      );
+      const branchOrders = orders.filter((o) => matchesBranch(o.section, o.productName));
+      const branchDispatches = dispatches.filter((d) => matchesBranch(d.sourcePlant, d.productName));
+      const branchBatches = batches.filter((b) => matchesBranch(b.section, b.productName));
+      const branchSchedules = schedules.filter((s) => matchesBranch(s.section, s.productName));
+      const branchReprocess = reprocessItems.filter((r) => matchesBranch(r.section, r.productName));
+      const branchKpis = isAll && kpis
+        ? kpis
+        : computeKpis({
+            summaries: branchSummaries,
+            orders: branchOrders,
+            dispatches: branchDispatches,
+            batches: branchBatches,
+            rawMaterials,
+            schedules: branchSchedules
+          });
+
+      const insight = buildLocalAgriBotInsight({
+        kpis: branchKpis,
+        summaries: branchSummaries,
+        orders: branchOrders,
+        dispatches: branchDispatches,
+        batches: branchBatches,
+        rawMaterials,
+        schedules: branchSchedules,
+        boms: boms.filter((bom) => matchesBranch(bom.section, bom.productName)),
+        reprocessItems: branchReprocess
+      });
+      const rows = [
+        {
+          label: `Executive Brief\n${insight.executiveSummary}`,
+          value: `${Number(branchKpis.criticalSkus || 0)} crit`
+        }
+      ];
+      for (const a of (insight.stockoutAlerts || []).slice(0, 4)) {
+        rows.push({ label: `Stock Alert: ${a}`, value: "Stockout" });
+      }
+      for (const a of (insight.orderPriorityAlerts || []).slice(0, 3)) {
+        rows.push({ label: `Order Priority: ${a}`, value: "Order" });
+      }
+      for (const a of (insight.rawMaterialAlerts || []).slice(0, 3)) {
+        rows.push({ label: `Raw Watch: ${a}`, value: "Raw Mat" });
+      }
+      for (const a of (insight.shiftRecommendations || []).slice(0, 3)) {
+        rows.push({ label: `Shift Plan: ${a}`, value: "Action" });
+      }
+      moduleCounts.agri_bot = Math.max(0, rows.length - 1);
+      tables.push({
+        leftHeader: `10K AGRI BOT${isAll ? "" : ` • ${activeBranch.toUpperCase()}`}`,
+        rightHeaderTop: "SIGNAL",
+        rightHeaderBottom: "PRIORITY",
+        rows,
+        totalLabel: "BOT ALERTS",
+        totalValue: `${moduleCounts.agri_bot} insights`
+      });
+      continue;
+    }
+
+    if (modId === "team_access") {
+      const pendingInvites = workspaceInvites.filter((inv) => inv.status === "Pending");
+      const ownerLabel =
+        state.ownerEmail ||
+        workspaceInvites.find((inv) => inv.ownerEmail)?.ownerEmail ||
+        state.user?.email ||
+        "Workspace Owner";
+      const rows = [
+        {
+          label: `Workspace Owner\n${ownerLabel}`,
+          value: "Admin"
+        },
+        ...teamMembers.map((m) => ({
+          label: `${m.displayName || m.email || "Member"}\n${m.email || ""}`,
+          value: resolveRole(m.role).label
+        }))
+      ];
+      moduleCounts.team_access = rows.length;
+      tables.push({
+        leftHeader: "TEAM & ACCESS (WORKSPACE-WIDE)",
+        rightHeaderTop: "ROLE",
+        rightHeaderBottom: "ACCESS",
+        rows: capRows(rows, 18, "members"),
+        totalLabel: `TEAM (${rows.length} MEMBERS)`,
+        totalValue: `${pendingInvites.length} pending invites`
+      });
+      continue;
+    }
+
+    if (modId === "history") {
+      const scopedHistory = breadcrumbs.filter((b) => {
+        if (isAll) return true;
+        const hay = `${b.action || ""} ${b.details || ""} ${b.category || ""} ${b.screenTab || ""}`.toLowerCase();
+        return hay.includes(branchLower);
+      });
+      moduleCounts.history = scopedHistory.length;
+      const rows = scopedHistory.map((b) => ({
+        label: `${b.dateStr || ""} ${b.timeLabel || ""} • [${b.category || "System"}]\n${b.action || ""}${b.details ? ` — ${b.details}` : ""}`,
+        value: String(b.severity || "Info")
+      }));
+      tables.push({
+        leftHeader: `HISTORY (${scopedHistory.length})${isAll ? "" : ` • ${activeBranch.toUpperCase()}`}`,
+        rightHeaderTop: "SEVERITY",
+        rightHeaderBottom: "AUDIT",
+        rows: rows.length
+          ? capRows(rows, 16, "history entries")
+          : [{ label: `No audit entries mentioning ${activeBranch}`, value: "0" }],
+        totalLabel: `AUDIT TRAIL (${scopedHistory.length})`,
+        totalValue: `Showing ${Math.min(16, scopedHistory.length)}`
+      });
+    }
+  }
+
+  const branchSlug = activeBranch.replace(/\s+/g, "_");
+  const stamp = formatSnapshotStamp(now);
+  const selectedLabels = cleanModules.map((id) => SNAPSHOT_TAB_META_BY_ID.get(id)?.shortLabel || id);
+  const tabsSubtitle =
+    selectedLabels.length === SNAPSHOT_TAB_OPTIONS.length
+      ? `All ${selectedLabels.length} Tabs`
+      : selectedLabels.length > 0
+      ? selectedLabels.join(", ")
+      : "None Selected";
+
+  return {
+    title: "10K AGRI FEEDS – BULACAN PLANT SNAPSHOT",
+    subtitle: `Date: ${asOfDate}  •  Branch: ${activeBranch === "ALL" ? "ALL PLANTS" : activeBranch}  •  Tabs: ${tabsSubtitle}`,
+    kpiSummary: kpiParts.join("   |   "),
+    tables,
+    activeBranch,
+    selectedModules: cleanModules,
+    moduleCounts,
+    fileName: `Bulacan_Snapshot_${branchSlug}_${asOfDate}_${stamp}.jpg`
   };
 }
 

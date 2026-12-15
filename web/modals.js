@@ -27,13 +27,13 @@ import {
   parseBulkSkuCsv,
   todayIsoDate,
   validateSelectiveResetInput
-} from "./operations.js?v=20261213a";
+} from "./operations.js?v=20261214a";
 import {
   canvasToBlob,
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261213a";
+} from "./snapshot.js?v=20261214a";
 
 export function escapeAttr(value) {
   return String(value ?? "")

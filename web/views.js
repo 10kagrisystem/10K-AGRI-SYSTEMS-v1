@@ -3,8 +3,11 @@ import {
   FIRESTORE_PROJECT_ID,
   PLANT_SECTIONS,
   REPORT_SECTION_OPTIONS,
+  SNAPSHOT_ALL_BRANCH_KEY,
+  SNAPSHOT_TAB_OPTIONS,
   WORKSPACE_ROLE_OPTIONS,
   availableSummarySections,
+  buildMultiTabBranchSnapshotPayload,
   buildPlantReport,
   buildWorkspaceInviteCode,
   computeDailyLogs,
@@ -15,17 +18,20 @@ import {
   formatBags,
   formatKg,
   formatPlantWorkspaceName,
+  getSnapshotBranchKeys,
   getWorkspaceSyncErrorSummary,
   inferMaterialSector,
   inferMovementTag,
   missingCatalogEntities,
   normalizePlantSectionTarget,
-  resolvedDispatchStatus,
+  normalizeSnapshotBranchKey,
   resolveRole,
+  resolveSnapshotModulesForBranch,
+  resolvedDispatchStatus,
   summarizeSelectedOrders,
   summarizeSelectedSkus,
   todayIsoDate
-} from "./operations.js?v=20261213a";
+} from "./operations.js?v=20261214a";
 
 function buildProductSectionMap(skus = []) {
   const map = new Map();
@@ -327,22 +333,33 @@ export function renderSummaryTab(state, summaries, kpis) {
   `;
 }
 
-export function renderFinishedGoodsSnapshotView(state, summaries) {
-  const activePlant = state.sectionFilter || "ALL";
-  const plantSections = availableSummarySections(summaries);
-  const filteredSummaries = summaries.filter(
-    (s) => activePlant === "ALL" || String(s.sku?.section || "").toLowerCase() === String(activePlant).toLowerCase()
-  );
-  const totalBags = filteredSummaries.reduce((sum, r) => sum + Math.max(0, Number(r.availableBags || 0)), 0);
-  const totalKg = filteredSummaries.reduce((sum, r) => sum + Math.max(0, Number(r.availableStockKg || 0)), 0);
+export function renderFinishedGoodsSnapshotView(state, summaries, kpis = null) {
+  const activePlant = normalizeSnapshotBranchKey(state.sectionFilter || SNAPSHOT_ALL_BRANCH_KEY);
+  const summarySections = availableSummarySections(summaries);
+  const branchKeys = getSnapshotBranchKeys(summarySections);
+  const selectionsMap = state.snapshotBranchSelections || {};
+  const activeModules = resolveSnapshotModulesForBranch(selectionsMap, activePlant);
+  const activeSet = new Set(activeModules);
+
+  const previewPayload = buildMultiTabBranchSnapshotPayload({
+    selectedBranch: activePlant,
+    selectedModules: activeModules,
+    asOfDate: todayIsoDate(),
+    state,
+    summaries,
+    kpis
+  });
+
+  const branchLabel = activePlant === SNAPSHOT_ALL_BRANCH_KEY ? "All Plants" : activePlant;
+  const kpiLine = previewPayload.kpiSummary || `${activeModules.length} tab${activeModules.length === 1 ? "" : "s"} selected`;
 
   return `
     <div class="card" style="display:grid; gap:12px;">
       <div class="section-head no-print" style="margin-bottom:0;">
         <div>
-          <h3>Snapshot</h3>
+          <h3>Snapshot • ${escapeHtml(branchLabel)}</h3>
           <div style="font-size:12px; color:var(--muted);">
-            10K Agri Feeds – Bulacan Plant • Available: <strong>${formatBags(totalBags)} bags (${formatKg(totalKg)} kg)</strong>
+            10K Agri Feeds – Bulacan Plant • ${escapeHtml(kpiLine)}
           </div>
         </div>
         <div class="action-cell">
@@ -354,22 +371,53 @@ export function renderFinishedGoodsSnapshotView(state, summaries) {
       </div>
 
       <div class="sim-bar no-print" style="justify-content:space-between;">
-        <div class="chip-row">
-          <button type="button" class="chip ${activePlant === "ALL" ? "active" : ""}" data-fg-snap-plant="ALL">All Plants</button>
-          ${plantSections
-            .map(
-              (sec) =>
-                `<button type="button" class="chip ${activePlant === sec ? "active" : ""}" data-fg-snap-plant="${escapeHtml(sec)}">${escapeHtml(sec)}</button>`
-            )
+        <div class="chip-row" aria-label="Snapshot branch filter">
+          <span style="font-size:12px; font-weight:700; color:var(--muted);">Branch:</span>
+          ${branchKeys
+            .map((branchKey) => {
+              const isAll = branchKey === SNAPSHOT_ALL_BRANCH_KEY;
+              const isActive = activePlant.toLowerCase() === branchKey.toLowerCase();
+              const modCount = resolveSnapshotModulesForBranch(selectionsMap, branchKey).length;
+              const label = isAll ? "All Plants" : branchKey;
+              return `<button type="button" class="chip ${isActive ? "active" : ""}" data-fg-snap-plant="${escapeHtml(branchKey)}">${escapeHtml(label)} <span class="snap-branch-badge">(${modCount})</span></button>`;
+            })
             .join("")}
         </div>
         <div class="sim-group" style="flex:1; min-width:220px; max-width:340px;">
           <label for="fg-snapshot-note">Note:</label>
-          <input id="fg-snapshot-note" type="text" placeholder="Optional banner note..." value="${escapeHtml(state.fgSnapshotNote || "")}" style="flex:1; padding:5px 8px; border:1px solid var(--border); border-radius:8px; font-size:12px; font-family:inherit; background:#fff;" />
+          <input id="fg-snapshot-note" type="text" placeholder="Optional banner note..." value="${escapeHtml(state.fgSnapshotNote || "")}" style="flex:1; padding:5px 8px; border:1px solid var(--border); border-radius:8px; font-size:12px; font-family:inherit; background:var(--surface);" />
         </div>
       </div>
 
-      <div id="fg-snapshot-canvas-frame" class="fg-snapshot-canvas-frame" aria-label="Finished Goods Snapshot"></div>
+      <div class="snap-config-panel no-print">
+        <div class="snap-config-head">
+          <div>
+            <strong>What to Show on ${escapeHtml(branchLabel)} (${activeModules.length} / ${SNAPSHOT_TAB_OPTIONS.length} tabs)</strong>
+            <div style="font-size:11.5px; color:var(--muted);">
+              Choose which tabs appear in this branch's snapshot. Each branch keeps its own selection automatically.
+            </div>
+          </div>
+          <div class="action-cell">
+            <button type="button" id="snap-select-all-btn" class="btn btn-sm">Select All (${SNAPSHOT_TAB_OPTIONS.length})</button>
+            <button type="button" id="snap-fg-only-btn" class="btn btn-sm">Finished Goods Only</button>
+            <button type="button" id="snap-apply-all-branches-btn" class="btn btn-sm" title="Copy these checked tabs to All Plants and every branch">Apply to All Branches</button>
+            <button type="button" id="snap-reset-branch-btn" class="btn btn-sm">Reset Branch</button>
+          </div>
+        </div>
+        <div class="snap-module-grid" role="group" aria-label="Select tabs for branch snapshot">
+          ${SNAPSHOT_TAB_OPTIONS.map((opt) => {
+            const checked = activeSet.has(opt.id);
+            return `
+              <label class="snap-module-chip ${checked ? "active" : ""}">
+                <input type="checkbox" data-snap-module-toggle="${escapeHtml(opt.id)}" ${checked ? "checked" : ""} />
+                <span>${escapeHtml(opt.label)}</span>
+              </label>
+            `;
+          }).join("")}
+        </div>
+      </div>
+
+      <div id="fg-snapshot-canvas-frame" class="fg-snapshot-canvas-frame" aria-label="Multi-Tab Plant Snapshot"></div>
       <div id="fg-snapshot-meta" class="no-print" style="font-size:11px; color:var(--muted);"></div>
     </div>
   `;

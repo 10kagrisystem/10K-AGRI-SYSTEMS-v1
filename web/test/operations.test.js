@@ -5,6 +5,8 @@ import {
   FIRESTORE_DATABASE_ID,
   HOSTED_WEB_URL,
   SELECTIVE_RESET_COLLECTION_OPTIONS,
+  SNAPSHOT_ALL_BRANCH_KEY,
+  SNAPSHOT_TAB_OPTIONS,
   TOTAL_WORKSPACE_COLLECTIONS,
   WORKSPACE_ROLE_OPTIONS,
   answerLocalAgriBotQuestion,
@@ -13,7 +15,10 @@ import {
   availableSummarySections,
   buildFinishedGoodsSnapshotPayload,
   buildLocalAgriBotInsight,
+  buildMultiTabBranchSnapshotPayload,
   buildResetViewStateDefaults,
+  getDefaultSnapshotModulesForBranch,
+  getSnapshotBranchKeys,
   getWorkspaceSyncErrorSummary,
   isAppCheckOrAuthError,
   isCloudAiFallbackableError,
@@ -80,6 +85,9 @@ import {
   generatePendingInvitePass,
   missingCatalogEntities,
   normalizePlantSectionTarget,
+  normalizeSnapshotBranchKey,
+  normalizeSnapshotBranchSelections,
+  normalizeSnapshotModulesList,
   orderedSectionsForNames,
   parseBulkBatchRows,
   parseBulkSkuCsv,
@@ -88,6 +96,7 @@ import {
   parseInviteQueryParams,
   parseSpreadsheetXmlTable,
   resolvePlantSectionInput,
+  resolveSnapshotModulesForBranch,
   resolveWorkspaceSelection,
   summarizeSelectedOrders,
   summarizeSelectedSkus,
@@ -1572,4 +1581,206 @@ test("summarizeSelectedSkus aggregates selected Finished Goods SKU stock and bag
   assert.equal(sum.criticalCount, 1);
   assert.deepEqual(sum.selectedSkus.map((s) => s.id), ["sku_1", "sku_2"]);
 });
+
+test("SNAPSHOT_TAB_OPTIONS exposes Finished Goods plus all 12 navigation tabs", () => {
+  const ids = SNAPSHOT_TAB_OPTIONS.map((t) => t.id);
+  assert.deepEqual(ids, [
+    "finished_goods",
+    "orders",
+    "dispatched",
+    "schedule",
+    "recovery",
+    "raw_materials",
+    "feed_bom",
+    "reprocess",
+    "customers",
+    "reports",
+    "agri_bot",
+    "team_access",
+    "history"
+  ]);
+});
+
+test("per-branch snapshot selection helpers maintain independent selections per branch", () => {
+  const normalized = normalizeSnapshotBranchSelections({
+    "san roque": ["orders", "schedule", "invalid_id", "orders"],
+    ALL: ["finished_goods", "orders", "raw_materials"]
+  });
+
+  assert.deepEqual(resolveSnapshotModulesForBranch(normalized, "SAN ROQUE"), ["orders", "schedule"]);
+  assert.deepEqual(resolveSnapshotModulesForBranch(normalized, "PANDACAQUI"), ["finished_goods"]);
+  assert.deepEqual(resolveSnapshotModulesForBranch(normalized, SNAPSHOT_ALL_BRANCH_KEY), [
+    "finished_goods",
+    "orders",
+    "raw_materials"
+  ]);
+
+  assert.equal(normalizeSnapshotBranchKey("la union quail feeds"), "LA UNION QUAIL FEEDS");
+  assert.equal(normalizeSnapshotBranchKey("all"), "ALL");
+  assert.ok(getSnapshotBranchKeys().includes("SELECTA"));
+  assert.deepEqual(getDefaultSnapshotModulesForBranch("SAN ROQUE"), ["finished_goods"]);
+  assert.deepEqual(normalizeSnapshotModulesList([], { allowEmpty: true }), []);
+  assert.deepEqual(normalizeSnapshotModulesList([], { allowEmpty: false }), ["finished_goods"]);
+});
+
+test("buildMultiTabBranchSnapshotPayload scopes all 13 tab modules per selected branch", () => {
+  const skus = [
+    { id: "sku_sr", productName: "BALANOK CORN", section: "SAN ROQUE", standardBagWeightKg: 50, openingStockKg: 2500 },
+    { id: "sku_pq", productName: "BARAKO 2000", section: "PANDACAQUI", standardBagWeightKg: 50, openingStockKg: 1000 }
+  ];
+  const orders = [
+    {
+      id: "ord_sr",
+      orderCode: "PO-101",
+      customer: "Farm SR",
+      productName: "BALANOK CORN",
+      orderedBags: 40,
+      bagWeightKg: 50,
+      totalWeightKg: 2000,
+      dispatchedWeightKg: 500,
+      dueDate: "2026-12-15",
+      status: "Partially Dispatched",
+      rushOrder: true
+    },
+    {
+      id: "ord_pq",
+      orderCode: "PO-202",
+      customer: "Farm PQ",
+      productName: "BARAKO 2000",
+      orderedBags: 20,
+      bagWeightKg: 50,
+      totalWeightKg: 1000,
+      dispatchedWeightKg: 0,
+      dueDate: "2026-12-16",
+      status: "Open"
+    }
+  ];
+  const dispatches = [
+    {
+      id: "d_sr",
+      drReference: "DR-901",
+      customer: "Farm SR",
+      productName: "BALANOK CORN",
+      sourcePlant: "SAN ROQUE",
+      bagsDispatched: 10,
+      bagWeightKg: 50,
+      totalWeightKg: 500,
+      date: "2026-12-14",
+      dispatchStatus: "Delivered"
+    }
+  ];
+  const schedules = [
+    {
+      id: "sch_sr",
+      scheduledDate: "2026-12-14",
+      section: "SAN ROQUE",
+      productName: "BALANOK CORN",
+      targetBags: 60,
+      expectedWeightKg: 3000,
+      priority: "Urgent",
+      status: "Scheduled",
+      linkedOrderCodes: ["PO-101"]
+    }
+  ];
+  const batches = [
+    {
+      id: "b_sr",
+      date: "2026-12-14",
+      section: "SAN ROQUE",
+      productName: "BALANOK CORN",
+      bagsProduced: 50,
+      expectedWeightKg: 2500,
+      actualRecoveredKg: 2475,
+      varianceKg: -25,
+      recoveryPct: 99.0
+    }
+  ];
+  const rawMaterials = [
+    { id: "raw_corn", name: "Whole Yellow Corn", currentStockKg: 5000, reorderThresholdKg: 2000, leadTimeDays: 4 },
+    { id: "raw_soya", name: "US Soya", currentStockKg: 400, reorderThresholdKg: 1000, leadTimeDays: 5 }
+  ];
+  const boms = [
+    {
+      id: "bom_sr",
+      productName: "BALANOK CORN",
+      section: "SAN ROQUE",
+      batchBaseKg: 1000,
+      lines: [{ materialId: "raw_corn", materialName: "Whole Yellow Corn", inclusionPct: 50 }]
+    }
+  ];
+  const reprocessItems = [
+    {
+      id: "rep_sr",
+      returnedDate: "2026-12-14",
+      section: "SAN ROQUE",
+      productName: "BALANOK CORN",
+      returnedBags: 4,
+      returnedWeightKg: 200,
+      returnReason: "Quantity Variance",
+      status: "Pending Reprocess"
+    }
+  ];
+  const customers = [
+    { id: "c_sr", name: "Farm SR", priority: true, notes: "Morning delivery" },
+    { id: "c_pq", name: "Farm PQ", priority: false }
+  ];
+  const breadcrumbs = [
+    { id: "br_1", dateStr: "2026-12-14", timeLabel: "08:30", category: "Orders", action: "Logged PO-101", details: "SAN ROQUE BALANOK CORN", severity: "Info" },
+    { id: "br_2", dateStr: "2026-12-14", timeLabel: "09:00", category: "Orders", action: "Logged PO-202", details: "PANDACAQUI BARAKO 2000", severity: "Info" }
+  ];
+
+  const state = {
+    user: { email: "admin@10kfeeds.ph" },
+    skus,
+    orders,
+    dispatches,
+    schedules,
+    batches,
+    rawMaterials,
+    boms,
+    reprocessItems,
+    customers,
+    breadcrumbs,
+    teamMembers: [{ displayName: "Shift Lead", email: "lead@10kfeeds.ph", role: "Operator" }],
+    workspaceInvites: [{ status: "Pending" }]
+  };
+  const summaries = computeSkuSummaries({ skus, batches, dispatches, orders, reprocessItems });
+
+  const srAllPayload = buildMultiTabBranchSnapshotPayload({
+    selectedBranch: "SAN ROQUE",
+    selectedModules: SNAPSHOT_TAB_OPTIONS.map((t) => t.id),
+    asOfDate: "2026-12-14",
+    state,
+    summaries
+  });
+
+  assert.equal(srAllPayload.activeBranch, "SAN ROQUE");
+  assert.equal(srAllPayload.tables.length, 13);
+  assert.equal(srAllPayload.moduleCounts.finished_goods, 1);
+  assert.equal(srAllPayload.moduleCounts.orders, 1);
+  assert.equal(srAllPayload.moduleCounts.customers, 1);
+  assert.equal(srAllPayload.moduleCounts.raw_materials, 1); // Only Whole Yellow Corn used in SAN ROQUE BOM
+  assert.equal(srAllPayload.moduleCounts.history, 1);
+  const ordersTable = srAllPayload.tables.find((t) => t.leftHeader.startsWith("ORDERS"));
+  assert.ok(ordersTable);
+  assert.equal(ordersTable.rows.length, 1);
+  assert.match(ordersTable.rows[0].label, /PO-101/);
+  assert.match(ordersTable.rows[0].value, /30 bags/);
+
+  const pqPayload = buildMultiTabBranchSnapshotPayload({
+    selectedBranch: "PANDACAQUI",
+    selectedModules: ["orders", "dispatched"],
+    asOfDate: "2026-12-14",
+    state,
+    summaries
+  });
+  assert.equal(pqPayload.tables.length, 2);
+  assert.equal(pqPayload.moduleCounts.orders, 1);
+  assert.equal(pqPayload.moduleCounts.dispatched, 0);
+  const pqOrdersTable = pqPayload.tables[0];
+  assert.match(pqOrdersTable.rows[0].label, /PO-202/);
+  const pqDispTable = pqPayload.tables[1];
+  assert.match(pqDispTable.rows[0].label, /No dispatches recorded/);
+});
+
 

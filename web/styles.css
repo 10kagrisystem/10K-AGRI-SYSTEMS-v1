@@ -2012,3 +2012,71 @@ tbody tr.tr-selected td.col-actions-sticky {
 tbody tr.tr-selected:hover td.col-actions-sticky {
   background: #e4f3ea;
 }
+
+.snap-branch-badge {
+  font-size: 11px;
+  font-weight: 700;
+  opacity: 0.85;
+  margin-left: 2px;
+}
+
+.snap-config-panel {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.snap-config-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  font-size: 12.5px;
+}
+
+.snap-module-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.snap-module-chip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.snap-module-chip:hover {
+  background: #f1f7f3;
+  border-color: #9ec8b0;
+}
+
+.snap-module-chip.active {
+  background: var(--emerald-soft);
+  border-color: var(--emerald);
+  color: var(--emerald-dark);
+  font-weight: 700;
+}
+
+.snap-module-chip input[type="checkbox"] {
+  accent-color: var(--emerald);
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  cursor: pointer;
+}
+
