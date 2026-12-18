@@ -131,7 +131,24 @@ test("Authenticated owner: valid SKU, Dispatch, Order, Batch, Schedule, Settings
     })
   );
 
-  // Reject invalid sourcePlant section on dispatch
+  // Allow custom editable sourcePlant section and reject overlong sourcePlant
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/dispatches`).doc("disp_custom_plant").set({
+      userId: ALICE_UID,
+      date: "2026-10-15",
+      productName: "10K Hog Starter Mash",
+      bagsDispatched: 10,
+      bagWeightKg: 50,
+      totalWeightKg: 500,
+      drReference: "DR-CUSTOM-PLANT",
+      customer: "San Rafael Piggery",
+      linkedOrderId: "",
+      sourcePlant: "MALOLOS PLANT",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
   await assertFails(
     aliceDb.collection(`users/${ALICE_UID}/dispatches`).doc("disp_bad_plant").set({
       userId: ALICE_UID,
@@ -143,7 +160,7 @@ test("Authenticated owner: valid SKU, Dispatch, Order, Batch, Schedule, Settings
       drReference: "DR-BAD-PLANT",
       customer: "San Rafael Piggery",
       linkedOrderId: "",
-      sourcePlant: "UNKNOWN_PLANT",
+      sourcePlant: "X".repeat(81),
       createdAt: ts,
       updatedAt: ts,
     })
@@ -919,12 +936,27 @@ test("Cross-user isolation & shadow/poisoned payloads are rejected", async () =>
     })
   );
 
-  // Reject invalid section enum
+  // Allow custom editable plant section and reject empty section string
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/skus`).doc("sku_custom_sec").set({
+      userId: ALICE_UID,
+      productName: "Custom Section Feed",
+      section: "MALOLOS PLANT",
+      openingStockKg: 100,
+      standardBagWeightKg: 25,
+      targetRecoveryPct: 98.5,
+      safetyBufferPct: 10,
+      defaultRemarks: "MIXING/CONVEYOR",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
   await assertFails(
     aliceDb.collection(`users/${ALICE_UID}/skus`).doc("sku_bad_sec").set({
       userId: ALICE_UID,
       productName: "Bad Section",
-      section: "UNKNOWN_LINE",
+      section: "",
       openingStockKg: 100,
       standardBagWeightKg: 25,
       targetRecoveryPct: 98.5,

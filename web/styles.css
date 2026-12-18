@@ -2080,3 +2080,53 @@ tbody tr.tr-selected:hover td.col-actions-sticky {
   cursor: pointer;
 }
 
+.plant-manager-list {
+  display: grid;
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.plant-manager-row {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.plant-manager-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.plant-manager-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.plant-manager-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.plant-manager-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.plant-manager-edit-row input {
+  flex: 1;
+  min-width: 160px;
+}
+

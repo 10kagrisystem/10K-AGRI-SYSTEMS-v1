@@ -19,23 +19,56 @@ import {
   buildSkuInventoryTsv,
   buildUnifiedBomMaterialList,
   computeSkuSummaries,
+  countRecordsUsingPlant,
   filterUnifiedBomMaterials,
   findMatchingExistingSku,
   formatBags,
   formatKg,
   formatSupplierTagForSector,
+  getConfiguredWorkspacePlants,
   inferMaterialSector,
   inferMovementTag,
   parseBulkSkuCsv,
+  resolveWorkspacePlants,
+  sanitizePlantName,
   todayIsoDate,
   validateSelectiveResetInput
-} from "./operations.js?v=20261217a";
+} from "./operations.js?v=20261217b";
 import {
   canvasToBlob,
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261217a";
+} from "./snapshot.js?v=20261217b";
+
+function getPlantOptions(state, currentValue = "") {
+  const base = resolveWorkspacePlants(state || {});
+  const cleanCurrent = sanitizePlantName(currentValue);
+  if (
+    cleanCurrent &&
+    cleanCurrent.toUpperCase() !== "ALL" &&
+    !base.some((p) => p.toLowerCase() === cleanCurrent.toLowerCase())
+  ) {
+    return [...base, cleanCurrent];
+  }
+  return base;
+}
+
+function defaultPlantForState(state, fallbackSection = "") {
+  const plants = resolveWorkspacePlants(state || {});
+  const fb = sanitizePlantName(fallbackSection);
+  if (fb) {
+    const matchedFb = plants.find((p) => p.toLowerCase() === fb.toLowerCase());
+    if (matchedFb) return matchedFb;
+  }
+  if (state?.sectionFilter && state.sectionFilter !== "ALL") {
+    const matchedFilter = plants.find(
+      (p) => p.toLowerCase() === String(state.sectionFilter).toLowerCase()
+    );
+    if (matchedFilter) return matchedFilter;
+  }
+  return plants[0] || PLANT_SECTIONS[0];
+}
 
 export function escapeAttr(value) {
   return String(value ?? "")
@@ -350,13 +383,14 @@ export function openSkuModal(state, existingSku, actions) {
   const isEdit = Boolean(existingSku);
   const s = existingSku || {
     productName: "",
-    section: PLANT_SECTIONS[0],
+    section: defaultPlantForState(state),
     openingStockKg: 0,
     standardBagWeightKg: 25,
     targetRecoveryPct: 99.5,
     safetyBufferPct: 15,
     defaultRemarks: "MIXING/CONVEYOR"
   };
+  const plantOptions = getPlantOptions(state, s.section);
 
   openModal(
     isEdit ? `Edit SKU • ${s.productName}` : "Add Finished Goods SKU",
@@ -370,7 +404,7 @@ export function openSkuModal(state, existingSku, actions) {
           <div class="form-field">
             <label>Plant Section</label>
             <select name="section">
-              ${PLANT_SECTIONS.map((sec) => `<option value="${escapeAttr(sec)}" ${sec === s.section ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
+              ${plantOptions.map((sec) => `<option value="${escapeAttr(sec)}" ${sec === s.section ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
             </select>
           </div>
           <div class="form-field">
@@ -438,10 +472,8 @@ export function openSkuModal(state, existingSku, actions) {
 }
 
 export function openMultiSkuModal(state, actions) {
-  const defaultSection =
-    state.sectionFilter && PLANT_SECTIONS.includes(state.sectionFilter)
-      ? state.sectionFilter
-      : PLANT_SECTIONS[0];
+  const plantOptions = getPlantOptions(state);
+  const defaultSection = defaultPlantForState(state);
 
   const makeBlankRow = (overrides = {}) => ({
     productName: "",
@@ -464,7 +496,7 @@ export function openMultiSkuModal(state, actions) {
           <div class="sim-group">
             <label for="multi-sku-default-section">Default Plant:</label>
             <select id="multi-sku-default-section">
-              ${PLANT_SECTIONS.map((sec) => `<option value="${escapeAttr(sec)}" ${sec === defaultSection ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
+              ${plantOptions.map((sec) => `<option value="${escapeAttr(sec)}" ${sec === defaultSection ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
             </select>
           </div>
           <div class="sim-group">
@@ -647,7 +679,7 @@ export function openMultiSkuModal(state, actions) {
                 </td>
                 <td style="min-width:140px;">
                   <select data-multi-field="section" data-idx="${idx}">
-                    ${PLANT_SECTIONS.map((sec) => `<option value="${escapeAttr(sec)}" ${sec === r.section ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
+                    ${getPlantOptions(state, r.section).map((sec) => `<option value="${escapeAttr(sec)}" ${sec === r.section ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
                   </select>
                 </td>
                 <td style="width:76px;"><input type="number" step="0.1" min="0.1" max="2000" data-multi-field="standardBagWeightKg" data-idx="${idx}" value="${escapeAttr(r.standardBagWeightKg)}" /></td>
@@ -723,6 +755,7 @@ export function openMultiSkuModal(state, actions) {
       const pasteArea = root.querySelector("#multi-sku-paste-textarea");
       const applyClipTextToGrid = (rawClip) => {
         const parsed = parseBulkSkuCsv(rawClip, {
+          plantSections: plantOptions,
           defaultSection: defSecEl.value,
           defaultBagWeightKg: Math.max(0.1, Number(defBagEl.value || 25) || 25),
           existingSkus: state.skus || []
@@ -901,7 +934,7 @@ export function openSkuTemplateModal(state, actions) {
             <textarea id="tpl-clip-preview" rows="5" readonly style="font-family:monospace; font-size:12px; background:#ffffff;">${escapeAttr(fullClip)}</textarea>
           </div>
           <div style="font-size:11px; color:var(--muted);">
-            Valid Sections: <code>SAN ROQUE</code>, <code>PANDACAQUI</code>, <code>LA UNION QUAIL FEEDS</code>, <code>SELECTA</code>
+            Workspace Plants: ${resolveWorkspacePlants(state).map((p) => `<code>${escapeAttr(p)}</code>`).join(", ")}
           </div>
         </div>
 
@@ -955,10 +988,8 @@ export function openSkuTemplateModal(state, actions) {
 }
 
 export function openImportSkuCsvModal(state, actions, initialMode = "csv") {
-  const defaultSection =
-    state.sectionFilter && PLANT_SECTIONS.includes(state.sectionFilter)
-      ? state.sectionFilter
-      : PLANT_SECTIONS[0];
+  const plantOptions = getPlantOptions(state);
+  const defaultSection = defaultPlantForState(state);
   const isXlsMode = initialMode === "xls";
   const modalTitle = isXlsMode
     ? "Import Finished Goods SKUs from XLS / Excel"
@@ -993,7 +1024,7 @@ export function openImportSkuCsvModal(state, actions, initialMode = "csv") {
           <div class="form-field">
             <label for="sku-csv-default-section">Default Plant Section (when omitted)</label>
             <select id="sku-csv-default-section">
-              ${PLANT_SECTIONS.map((sec) => `<option value="${escapeAttr(sec)}" ${sec === defaultSection ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
+              ${plantOptions.map((sec) => `<option value="${escapeAttr(sec)}" ${sec === defaultSection ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
             </select>
           </div>
           <div class="form-field">
@@ -1041,6 +1072,7 @@ export function openImportSkuCsvModal(state, actions, initialMode = "csv") {
       const refreshPreview = () => {
         const dupMode = dupModeEl.value;
         const parsed = parseBulkSkuCsv(textarea.value, {
+          plantSections: plantOptions,
           defaultSection: defSecEl.value,
           existingSkus: state.skus || []
         });
@@ -1355,7 +1387,7 @@ export function openOrderModal(state, existingOrder, actions) {
               <input type="search" id="order-sku-filter-input" placeholder="Search feed product or plant..." autocomplete="off" />
               <select id="order-sku-plant-filter" aria-label="Filter SKUs by plant">
                 <option value="ALL">All Plants</option>
-                ${PLANT_SECTIONS.map((sec) => `<option value="${escapeAttr(sec)}">${escapeAttr(sec)}</option>`).join("")}
+                ${resolveWorkspacePlants(state).map((sec) => `<option value="${escapeAttr(sec)}">${escapeAttr(sec)}</option>`).join("")}
               </select>
               <button type="button" id="order-sku-select-visible-btn" class="btn btn-sm">Select Visible</button>
               <button type="button" id="order-sku-clear-btn" class="btn btn-sm">Clear</button>
@@ -1767,7 +1799,7 @@ export function openDispatchModal(state, { dispatch = null, prefillOrder = null 
             <label>Source Plant</label>
             <select name="sourcePlant">
               <option value="">Unspecified</option>
-              ${PLANT_SECTIONS.map((sec) => `<option value="${escapeAttr(sec)}" ${sec === d.sourcePlant ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
+              ${getPlantOptions(state, d.sourcePlant).map((sec) => `<option value="${escapeAttr(sec)}" ${sec === d.sourcePlant ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
             </select>
           </div>
           <div class="form-field">
@@ -1893,7 +1925,7 @@ export function openScheduleModal(state, { schedule = null, prefillSku = null, p
   const skuObj = prefillSku || (prefillOrder ? state.skus.find((s) => s.productName === prefillOrder.productName) : state.skus[0]);
   const s = schedule || {
     scheduledDate: todayIsoDate(),
-    section: skuObj?.section || PLANT_SECTIONS[0],
+    section: defaultPlantForState(state, skuObj?.section),
     productName: prefillOrder?.productName || skuObj?.productName || "",
     targetBags: prefillOrder ? Math.max(1, Math.round((prefillOrder.totalWeightKg - prefillOrder.dispatchedWeightKg) / (prefillOrder.bagWeightKg || 25))) : 80,
     bagWeightKg: prefillOrder?.bagWeightKg || skuObj?.standardBagWeightKg || 25,
@@ -1917,7 +1949,7 @@ export function openScheduleModal(state, { schedule = null, prefillSku = null, p
             <div class="form-field">
               <label>Plant Section</label>
               <select name="section" disabled>
-                ${PLANT_SECTIONS.map((sec) => `<option value="${escapeAttr(sec)}" ${sec === s.section ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
+                ${getPlantOptions(state, s.section).map((sec) => `<option value="${escapeAttr(sec)}" ${sec === s.section ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
               </select>
             </div>
           </div>
@@ -2003,12 +2035,13 @@ export function openScheduleModal(state, { schedule = null, prefillSku = null, p
   const sortedSkus = [...state.skus].sort((a, b) =>
     String(a.productName || "").localeCompare(String(b.productName || ""))
   );
+  const schedPlants = resolveWorkspacePlants(state);
   const initialPlantFilter = prefillSku?.section || (prefillOrder && skuObj?.section) || "ALL";
   const selectedRuns = s.productName
     ? [
         {
           productName: s.productName,
-          section: s.section || PLANT_SECTIONS[0],
+          section: defaultPlantForState(state, s.section),
           targetBags: Number(s.targetBags || 80),
           bagWeightKg: Number(s.bagWeightKg || 25),
           lineRemarks: s.lineRemarks || LINE_REMARKS_OPTIONS[0],
@@ -2044,7 +2077,7 @@ export function openScheduleModal(state, { schedule = null, prefillSku = null, p
               <input type="search" id="sched-sku-filter-input" placeholder="Search feed product or plant..." autocomplete="off" />
               <select id="sched-sku-plant-filter" aria-label="Filter SKUs by plant section">
                 <option value="ALL">All Plants</option>
-                ${PLANT_SECTIONS.map((sec) => `<option value="${escapeAttr(sec)}" ${sec === initialPlantFilter ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
+                ${schedPlants.map((sec) => `<option value="${escapeAttr(sec)}" ${sec === initialPlantFilter ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
               </select>
               <button type="button" id="sched-sku-select-visible-btn" class="btn btn-sm">Select Visible</button>
               <button type="button" id="sched-sku-clear-btn" class="btn btn-sm">Clear</button>
@@ -2115,7 +2148,7 @@ export function openScheduleModal(state, { schedule = null, prefillSku = null, p
         if (shouldAdd && idx < 0) {
           selectedRuns.push({
             productName: sku.productName,
-            section: PLANT_SECTIONS.includes(sku.section) ? sku.section : PLANT_SECTIONS[0],
+            section: defaultPlantForState(state, sku.section),
             targetBags: defaultBagsForSku(sku),
             bagWeightKg: Number(sku.standardBagWeightKg || 25),
             lineRemarks: sku.defaultRemarks || LINE_REMARKS_OPTIONS[0],
@@ -2235,7 +2268,7 @@ export function openScheduleModal(state, { schedule = null, prefillSku = null, p
                       </td>
                       <td>
                         <select data-sched-section="${idx}">
-                          ${PLANT_SECTIONS.map((sec) => `<option value="${escapeAttr(sec)}" ${sec === run.section ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
+                          ${getPlantOptions(state, run.section).map((sec) => `<option value="${escapeAttr(sec)}" ${sec === run.section ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
                         </select>
                       </td>
                       <td>
@@ -2447,7 +2480,7 @@ export function openBatchModal(state, existingBatch, actions) {
   const isEdit = Boolean(existingBatch);
   const b = existingBatch || {
     date: todayIsoDate(),
-    section: state.skus[0]?.section || PLANT_SECTIONS[0],
+    section: defaultPlantForState(state, state.skus[0]?.section),
     productName: state.skus[0]?.productName || "",
     bagsProduced: 60,
     bagWeightKg: state.skus[0]?.standardBagWeightKg || 25,
@@ -2467,7 +2500,7 @@ export function openBatchModal(state, existingBatch, actions) {
           <div class="form-field">
             <label>Plant Section</label>
             <select name="section">
-              ${PLANT_SECTIONS.map((sec) => `<option value="${escapeAttr(sec)}" ${sec === b.section ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
+              ${getPlantOptions(state, b.section).map((sec) => `<option value="${escapeAttr(sec)}" ${sec === b.section ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
             </select>
           </div>
         </div>
@@ -2538,7 +2571,9 @@ export function openBatchModal(state, existingBatch, actions) {
   );
 }
 
-export function openBulkBatchModal(actions) {
+export function openBulkBatchModal(actions, state = null) {
+  const bulkPlants = resolveWorkspacePlants(state || {});
+  const defaultSec = defaultPlantForState(state || {});
   openModal(
     "Bulk Paste Import Batches",
     `
@@ -2550,12 +2585,12 @@ export function openBulkBatchModal(actions) {
         <div class="form-field">
           <label>Default Section (when omitted)</label>
           <select name="defaultSection">
-            ${PLANT_SECTIONS.map((sec) => `<option value="${escapeAttr(sec)}">${escapeAttr(sec)}</option>`).join("")}
+            ${bulkPlants.map((sec) => `<option value="${escapeAttr(sec)}" ${sec === defaultSec ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
           </select>
         </div>
         <div class="form-field">
           <label>Batch Rows</label>
-          <textarea name="rawText" rows="7" placeholder="${todayIsoDate()}, SAN ROQUE, Hog Starter Crumble, 60, 25, 1495, MIXING/CONVEYOR" required style="font-family:monospace; font-size:12px; padding:10px; border:1px solid var(--border); border-radius:10px;"></textarea>
+          <textarea name="rawText" rows="7" placeholder="${todayIsoDate()}, ${escapeAttr(defaultSec)}, Hog Starter Crumble, 60, 25, 1495, MIXING/CONVEYOR" required style="font-family:monospace; font-size:12px; padding:10px; border:1px solid var(--border); border-radius:10px;"></textarea>
         </div>
         <button type="submit" class="btn btn-primary">Import Validated Batches</button>
       </form>
@@ -2746,7 +2781,7 @@ export function openBomModal(state, existingBom, actions) {
   });
   const b = existingBom || {
     productName: state.skus[0]?.productName || "",
-    section: state.skus[0]?.section || PLANT_SECTIONS[0],
+    section: defaultPlantForState(state, state.skus[0]?.section),
     batchBaseKg: 1000,
     yieldLossPct: 1.5,
     notes: "",
@@ -2816,7 +2851,7 @@ export function openBomModal(state, existingBom, actions) {
           <div class="form-field">
             <label>Plant Section</label>
             <select name="section">
-              ${PLANT_SECTIONS.map((sec) => `<option value="${escapeAttr(sec)}" ${sec === b.section ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
+              ${getPlantOptions(state, b.section).map((sec) => `<option value="${escapeAttr(sec)}" ${sec === b.section ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
             </select>
           </div>
         </div>
@@ -3751,7 +3786,10 @@ export function openReprocessModal(state, { item = null, prefillDispatch = null 
     drReference: d?.drReference || "",
     customer: d?.customer || "",
     productName: d?.productName || state.skus[0]?.productName || "",
-    section: d?.sourcePlant || state.skus.find((s) => s.productName === d?.productName)?.section || state.skus[0]?.section || PLANT_SECTIONS[0],
+    section: defaultPlantForState(
+      state,
+      d?.sourcePlant || state.skus.find((s) => s.productName === d?.productName)?.section || state.skus[0]?.section
+    ),
     returnedDate: d?.date || todayIsoDate(),
     returnedBags: d?.returnedBags || 1,
     bagWeightKg: d?.bagWeightKg || state.skus[0]?.standardBagWeightKg || 25,
@@ -3775,7 +3813,7 @@ export function openReprocessModal(state, { item = null, prefillDispatch = null 
           <div class="form-field">
             <label>Plant Section</label>
             <select name="section">
-              ${PLANT_SECTIONS.map((sec) => `<option value="${escapeAttr(sec)}" ${sec === r.section ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
+              ${getPlantOptions(state, r.section).map((sec) => `<option value="${escapeAttr(sec)}" ${sec === r.section ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
             </select>
           </div>
         </div>
@@ -3951,7 +3989,8 @@ export function openCustomerModal(existingCustomer, actions) {
   );
 }
 
-export function openInviteMemberModal(actions) {
+export function openInviteMemberModal(actions, state = null) {
+  const invitePlants = resolveWorkspacePlants(state || {});
   openModal(
     "Invite Team Member",
     `
@@ -3965,7 +4004,7 @@ export function openInviteMemberModal(actions) {
             <label>Plant Workspace Scope</label>
             <select name="plantSection">
               <option value="ALL">All Plants (Bulacan Plant)</option>
-              ${PLANT_SECTIONS.map((sec) => `<option value="${escapeAttr(sec)}">${escapeAttr(sec)}</option>`).join("")}
+              ${invitePlants.map((sec) => `<option value="${escapeAttr(sec)}">${escapeAttr(sec)}</option>`).join("")}
             </select>
           </div>
           <div class="form-field">
@@ -4763,7 +4802,7 @@ export function openMultiOrderDispatchModal(state, selectedOrders = [], actions)
                     <td>
                       <select data-disp-plant>
                         <option value="">Unspecified</option>
-                        ${PLANT_SECTIONS.map(
+                        ${getPlantOptions(state, row.sourcePlant).map(
                           (sec) => `<option value="${escapeAttr(sec)}" ${sec === row.sourcePlant ? "selected" : ""}>${escapeAttr(sec)}</option>`
                         ).join("")}
                       </select>
@@ -4952,7 +4991,7 @@ export function openMultiOrderScheduleModal(state, selectedOrders = [], actions)
                     </td>
                     <td>
                       <select data-sched-section>
-                        ${PLANT_SECTIONS.map(
+                        ${getPlantOptions(state, item.section).map(
                           (sec) => `<option value="${escapeAttr(sec)}" ${sec === item.section ? "selected" : ""}>${escapeAttr(sec)}</option>`
                         ).join("")}
                       </select>
@@ -5062,5 +5101,337 @@ export function openMultiOrderScheduleModal(state, selectedOrders = [], actions)
     }
   );
 }
+
+export function openManagePlantsModal(state, actions) {
+  const canEdit = Boolean(actions?.canEditSettings);
+  let editingPlant = "";
+  let deletingPlant = "";
+  let busy = false;
+
+  const formatUsageText = (counts) => {
+    const parts = [];
+    if (counts.skus) parts.push(`${counts.skus} SKU${counts.skus === 1 ? "" : "s"}`);
+    if (counts.batches) parts.push(`${counts.batches} batch${counts.batches === 1 ? "" : "es"}`);
+    if (counts.schedules) parts.push(`${counts.schedules} schedule${counts.schedules === 1 ? "" : "s"}`);
+    if (counts.dispatches) parts.push(`${counts.dispatches} dispatch${counts.dispatches === 1 ? "" : "es"}`);
+    if (counts.boms) parts.push(`${counts.boms} BOM${counts.boms === 1 ? "" : "s"}`);
+    if (counts.reprocessItems) parts.push(`${counts.reprocessItems} reprocess`);
+    return parts.length ? parts.join(" • ") : "No records assigned";
+  };
+
+  openModal(
+    "Edit Plants • Workspace Plant List",
+    `<div id="manage-plants-root" class="form-grid"></div>`,
+    (root) => {
+      root.querySelector(".modal")?.classList.add("modal-wide");
+      const container = root.querySelector("#manage-plants-root");
+
+      const draw = () => {
+        const configured = getConfiguredWorkspacePlants(state.plantSettings);
+        const allSeen = resolveWorkspacePlants(state);
+        const configuredLower = new Set(configured.map((p) => p.toLowerCase()));
+        const legacyUnlisted = allSeen.filter((p) => !configuredLower.has(p.toLowerCase()));
+
+        container.innerHTML = `
+          ${
+            !canEdit
+              ? `<div class="banner banner-warn">
+                  <div>
+                    <strong>Admin Role Required to Edit Workspace Plants</strong>
+                    <div style="font-size:12px;">You are currently viewing this workspace with read-only settings access. Switch to your Admin workspace or ask the workspace Admin to add, rename, or delete plants.</div>
+                  </div>
+                </div>`
+              : `<div style="font-size:12.5px; color:var(--muted); line-height:1.45;">
+                  Add new plants, rename existing plants across all linked records, or delete unused plants. Changes sync live to Plant View, SKUs, Schedules, Batches, Feed BOM, Dispatches, Snapshot, and Reports.
+                </div>`
+          }
+
+          ${
+            canEdit
+              ? `<form id="add-plant-form" class="plant-manager-edit-row">
+                  <input id="new-plant-name-input" type="text" maxlength="80" placeholder="Enter new plant name (e.g., MALOLOS PLANT)..." required ${busy ? "disabled" : ""} />
+                  <button type="submit" id="add-plant-submit-btn" class="btn btn-primary" ${busy ? "disabled" : ""}>+ Add Plant</button>
+                </form>`
+              : ""
+          }
+
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+            <strong style="font-size:13px;">Active Plants (${configured.length})</strong>
+            <span class="plant-manager-meta">At least 1 active plant is required</span>
+          </div>
+
+          <div class="plant-manager-list">
+            ${configured
+              .map((plantName) => {
+                const counts = countRecordsUsingPlant(plantName, state);
+                const isEditing = editingPlant === plantName;
+                const isDeleting = deletingPlant === plantName;
+                const isCurrentFilter =
+                  state.sectionFilter &&
+                  state.sectionFilter.toLowerCase() === plantName.toLowerCase();
+                const otherPlants = configured.filter(
+                  (p) => p.toLowerCase() !== plantName.toLowerCase()
+                );
+
+                return `
+                  <div class="plant-manager-row" data-plant-row="${escapeAttr(plantName)}">
+                    <div class="plant-manager-row-top">
+                      <div class="plant-manager-title">
+                        <strong>${escapeAttr(plantName)}</strong>
+                        ${isCurrentFilter ? `<span class="pill pill-healthy">Active View</span>` : ""}
+                        <span class="plant-manager-meta">${escapeAttr(formatUsageText(counts))}</span>
+                      </div>
+                      ${
+                        canEdit
+                          ? `<div class="action-cell">
+                              <button type="button" class="btn btn-sm" data-plant-select="${escapeAttr(plantName)}" ${busy ? "disabled" : ""}>View</button>
+                              <button type="button" class="btn btn-sm" data-plant-edit="${escapeAttr(plantName)}" ${busy ? "disabled" : ""}>Edit</button>
+                              <button type="button" class="btn btn-danger btn-sm" data-plant-delete="${escapeAttr(plantName)}" ${busy || configured.length <= 1 ? "disabled" : ""} title="${configured.length <= 1 ? "Cannot delete the last remaining plant" : "Delete plant"}">Delete</button>
+                            </div>`
+                          : ""
+                      }
+                    </div>
+
+                    ${
+                      isEditing && canEdit
+                        ? `<form class="plant-manager-edit-row" data-plant-rename-form="${escapeAttr(plantName)}">
+                            <input type="text" data-plant-rename-input value="${escapeAttr(plantName)}" maxlength="80" required ${busy ? "disabled" : ""} />
+                            <button type="submit" class="btn btn-primary btn-sm" ${busy ? "disabled" : ""}>Save Name</button>
+                            <button type="button" class="btn btn-sm" data-plant-cancel-edit ${busy ? "disabled" : ""}>Cancel</button>
+                            ${
+                              counts.total > 0
+                                ? `<div style="flex-basis:100%; font-size:11.5px; color:var(--muted);">
+                                    Renaming will also update ${counts.total} existing record${counts.total === 1 ? "" : "s"} (${escapeAttr(formatUsageText(counts))}).
+                                  </div>`
+                                : ""
+                            }
+                          </form>`
+                        : ""
+                    }
+
+                    ${
+                      isDeleting && canEdit
+                        ? `<div class="banner banner-warn" style="margin:0; padding:10px; display:grid; gap:8px;">
+                            <div style="font-size:12px;">
+                              <strong>Delete "${escapeAttr(plantName)}"?</strong>
+                              ${
+                                counts.total > 0
+                                  ? `<div>${counts.total} existing record(s) (${escapeAttr(formatUsageText(counts))}) reference this plant. Choose where to move them before deleting:</div>`
+                                  : `<div>No records are currently assigned to this plant.</div>`
+                              }
+                            </div>
+                            ${
+                              counts.total > 0 && otherPlants.length > 0
+                                ? `<div class="plant-manager-edit-row">
+                                    <label style="font-size:11.5px; font-weight:700;">Move records to:</label>
+                                    <select data-plant-reassign-select style="flex:1; min-width:160px;">
+                                      ${otherPlants.map((p) => `<option value="${escapeAttr(p)}">${escapeAttr(p)}</option>`).join("")}
+                                      <option value="">Keep existing tag without moving</option>
+                                    </select>
+                                  </div>`
+                                : ""
+                            }
+                            <div class="action-cell" style="justify-content:flex-end;">
+                              <button type="button" class="btn btn-sm" data-plant-cancel-delete ${busy ? "disabled" : ""}>Cancel</button>
+                              <button type="button" class="btn btn-danger btn-sm" data-plant-confirm-delete="${escapeAttr(plantName)}" ${busy ? "disabled" : ""}>Confirm Delete</button>
+                            </div>
+                          </div>`
+                        : ""
+                    }
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+
+          ${
+            legacyUnlisted.length
+              ? `<div class="card" style="padding:10px 12px; display:grid; gap:6px; background:var(--surface-alt);">
+                  <strong style="font-size:12.5px;">Plants Referenced by Records Only (${legacyUnlisted.length})</strong>
+                  <div style="font-size:11.5px; color:var(--muted);">These plant names appear in older records but are not in your configured plant list.</div>
+                  ${legacyUnlisted
+                    .map((p) => {
+                      const c = countRecordsUsingPlant(p, state);
+                      return `
+                        <div class="plant-manager-row-top">
+                          <span style="font-size:12px;"><strong>${escapeAttr(p)}</strong> <span class="plant-manager-meta">(${escapeAttr(formatUsageText(c))})</span></span>
+                          ${
+                            canEdit
+                              ? `<button type="button" class="btn btn-sm" data-plant-restore-unlisted="${escapeAttr(p)}" ${busy ? "disabled" : ""}>+ Add Back to List</button>`
+                              : ""
+                          }
+                        </div>
+                      `;
+                    })
+                    .join("")}
+                </div>`
+              : ""
+          }
+
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-top:4px;">
+            ${
+              canEdit
+                ? `<button type="button" id="restore-default-plants-btn" class="btn btn-sm" ${busy ? "disabled" : ""}>Restore Default 4 Plants</button>`
+                : `<span></span>`
+            }
+            <button type="button" id="manage-plants-close-btn" class="btn btn-primary btn-sm">Done</button>
+          </div>
+        `;
+
+        container.querySelector("#manage-plants-close-btn").onclick = closeModal;
+
+        const addForm = container.querySelector("#add-plant-form");
+        if (addForm) {
+          addForm.onsubmit = async (e) => {
+            e.preventDefault();
+            if (busy) return;
+            const inp = addForm.querySelector("#new-plant-name-input");
+            const nextName = sanitizePlantName(inp?.value || "");
+            if (!nextName) return;
+            busy = true;
+            draw();
+            try {
+              await actions.addPlant(nextName);
+              editingPlant = "";
+              deletingPlant = "";
+            } finally {
+              busy = false;
+              if (document.body.contains(container)) draw();
+            }
+          };
+        }
+
+        container.querySelectorAll("[data-plant-select]").forEach((btn) => {
+          btn.onclick = () => {
+            actions.selectPlantView?.(btn.dataset.plantSelect);
+            closeModal();
+          };
+        });
+
+        container.querySelectorAll("[data-plant-edit]").forEach((btn) => {
+          btn.onclick = () => {
+            deletingPlant = "";
+            editingPlant = editingPlant === btn.dataset.plantEdit ? "" : btn.dataset.plantEdit;
+            draw();
+            const inp = container.querySelector("[data-plant-rename-input]");
+            if (inp) {
+              inp.focus();
+              inp.select();
+            }
+          };
+        });
+
+        container.querySelectorAll("[data-plant-cancel-edit]").forEach((btn) => {
+          btn.onclick = () => {
+            editingPlant = "";
+            draw();
+          };
+        });
+
+        container.querySelectorAll("[data-plant-rename-form]").forEach((form) => {
+          form.onsubmit = async (e) => {
+            e.preventDefault();
+            if (busy) return;
+            const oldName = form.dataset.plantRenameForm;
+            const newName = sanitizePlantName(form.querySelector("[data-plant-rename-input]")?.value || "");
+            if (!newName) return;
+            busy = true;
+            draw();
+            try {
+              const ok = await actions.renamePlant(oldName, newName);
+              if (ok !== false) editingPlant = "";
+            } finally {
+              busy = false;
+              if (document.body.contains(container)) draw();
+            }
+          };
+        });
+
+        container.querySelectorAll("[data-plant-delete]").forEach((btn) => {
+          btn.onclick = async () => {
+            const target = btn.dataset.plantDelete;
+            const counts = countRecordsUsingPlant(target, state);
+            if (counts.total === 0) {
+              if (busy) return;
+              busy = true;
+              draw();
+              try {
+                await actions.deletePlant(target, "");
+                deletingPlant = "";
+                editingPlant = "";
+              } finally {
+                busy = false;
+                if (document.body.contains(container)) draw();
+              }
+              return;
+            }
+            editingPlant = "";
+            deletingPlant = deletingPlant === target ? "" : target;
+            draw();
+          };
+        });
+
+        container.querySelectorAll("[data-plant-cancel-delete]").forEach((btn) => {
+          btn.onclick = () => {
+            deletingPlant = "";
+            draw();
+          };
+        });
+
+        container.querySelectorAll("[data-plant-confirm-delete]").forEach((btn) => {
+          btn.onclick = async () => {
+            if (busy) return;
+            const target = btn.dataset.plantConfirmDelete;
+            const rowEl = btn.closest("[data-plant-row]");
+            const reassignTarget = rowEl?.querySelector("[data-plant-reassign-select]")?.value || "";
+            busy = true;
+            draw();
+            try {
+              await actions.deletePlant(target, reassignTarget);
+              deletingPlant = "";
+            } finally {
+              busy = false;
+              if (document.body.contains(container)) draw();
+            }
+          };
+        });
+
+        container.querySelectorAll("[data-plant-restore-unlisted]").forEach((btn) => {
+          btn.onclick = async () => {
+            if (busy) return;
+            busy = true;
+            draw();
+            try {
+              await actions.addPlant(btn.dataset.plantRestoreUnlisted);
+            } finally {
+              busy = false;
+              if (document.body.contains(container)) draw();
+            }
+          };
+        });
+
+        const restoreBtn = container.querySelector("#restore-default-plants-btn");
+        if (restoreBtn) {
+          restoreBtn.onclick = async () => {
+            if (busy) return;
+            busy = true;
+            draw();
+            try {
+              await actions.restoreDefaultPlants();
+              editingPlant = "";
+              deletingPlant = "";
+            } finally {
+              busy = false;
+              if (document.body.contains(container)) draw();
+            }
+          };
+        }
+      };
+
+      draw();
+    }
+  );
+}
+
 
 

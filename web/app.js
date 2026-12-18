@@ -94,11 +94,13 @@ import {
   computeKpis,
   computeRawMaterialForecasts,
   computeSkuSummaries,
+  countRecordsUsingPlant,
   effectiveDispatchWeightKg,
   extractPlantFromWorkspaceName,
   findMatchingInviteByCodeOrLink,
   formatPlantWorkspaceName,
   generatePendingInvitePass,
+  getConfiguredWorkspacePlants,
   getDefaultSnapshotModulesForBranch,
   getSnapshotBranchKeys,
   getWorkspaceSyncErrorSummary,
@@ -115,16 +117,19 @@ import {
   readExplicitWorkspaceChoice,
   resolveRole,
   resolveSnapshotModulesForBranch,
+  resolveWorkspacePlants,
   resolveWorkspaceSelection,
   resolvedDispatchStatus,
+  sanitizePlantName,
+  sanitizePlantSectionsList,
   summarizeSelectedOrders,
   todayIsoDate
-} from "./operations.js?v=20261217a";
+} from "./operations.js?v=20261217b";
 import {
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261217a";
+} from "./snapshot.js?v=20261217b";
 import {
   escapeHtml,
   formatNum,
@@ -144,7 +149,7 @@ import {
   renderScheduleTab,
   renderSummaryTab,
   renderTeamTab
-} from "./views.js?v=20261217a";
+} from "./views.js?v=20261217b";
 import {
   closeModal,
   openAdjustRawModal,
@@ -159,6 +164,7 @@ import {
   openFlagReprocessModal,
   openImportSkuCsvModal,
   openInviteMemberModal,
+  openManagePlantsModal,
   openMessengerShareModal,
   openMultiOrderDispatchModal,
   openMultiOrderScheduleModal,
@@ -171,7 +177,7 @@ import {
   openSelectiveResetModal,
   openSkuModal,
   openSkuTemplateModal
-} from "./modals.js?v=20261217a";
+} from "./modals.js?v=20261217b";
 
 const firebaseApp = initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(firebaseApp);
@@ -365,7 +371,13 @@ function getPendingInvitesForMe() {
 }
 
 function setActivePlantFilter(nextSection) {
-  const normalized = PLANT_SECTIONS.includes(nextSection) ? nextSection : "ALL";
+  const plants = resolveWorkspacePlants(state);
+  const raw = String(nextSection || "").trim();
+  const matched =
+    raw && raw.toUpperCase() !== "ALL"
+      ? plants.find((p) => p.toLowerCase() === raw.toLowerCase()) || ""
+      : "";
+  const normalized = matched || "ALL";
   state.sectionFilter = normalized;
   state.dailySectionFilter = normalized;
   state.reportSectionFilter = normalized;
@@ -847,7 +859,8 @@ function buildCurrentAiContext() {
     dispatches: state.dispatches,
     rawMaterials: state.rawMaterials,
     boms: state.boms,
-    reprocessItems: state.reprocessItems
+    reprocessItems: state.reprocessItems,
+    plantSections: resolveWorkspacePlants(state)
   };
   return {
     summaries,
@@ -1355,6 +1368,12 @@ function subscribeWorkspace(ownerId, { persistChoice = false } = {}) {
         state.simLookbackDays = Number(state.plantSettings.lookbackDays || 14);
         state.settingsHydrated = true;
       }
+      if (state.sectionFilter && state.sectionFilter !== "ALL") {
+        const validPlants = resolveWorkspacePlants(state);
+        if (!validPlants.some((p) => p.toLowerCase() === state.sectionFilter.toLowerCase())) {
+          setActivePlantFilter("ALL");
+        }
+      }
       render();
     },
     (err) => {
@@ -1580,9 +1599,13 @@ async function lookupInviteDirectlyWeb(rawInput) {
         if (!state.myInvites.some((i) => i.id === inv.id)) {
           state.myInvites = [...state.myInvites, inv];
         }
+        const workspacePlants = resolveWorkspacePlants(state);
         return {
           invite: inv,
-          plantSection: normalizePlantSectionTarget(parsed?.plant || extractPlantFromWorkspaceName(inv.workspaceName))
+          plantSection: normalizePlantSectionTarget(
+            parsed?.plant || extractPlantFromWorkspaceName(inv.workspaceName, workspacePlants),
+            workspacePlants
+          )
         };
       }
     }
@@ -1689,8 +1712,10 @@ async function acceptInvite(invite, plantOverride = "") {
     ? state.myInvites.map((i) => (i.id === invite.id ? activated : i))
     : [...state.myInvites, activated];
 
+  const workspacePlants = resolveWorkspacePlants(state);
   const targetPlant = normalizePlantSectionTarget(
-    plantOverride || extractPlantFromWorkspaceName(invite.workspaceName)
+    plantOverride || extractPlantFromWorkspaceName(invite.workspaceName, workspacePlants),
+    workspacePlants
   );
   if (targetPlant !== "ALL") {
     setActivePlantFilter(targetPlant);
@@ -1895,6 +1920,7 @@ async function commitWorkspaceInvite({
     memberEmail: cleanEmail,
     memberDisplayName,
     plantSection,
+    plantSections: resolveWorkspacePlants(state),
     role,
     baseUrl: getWebOriginBase(),
     timestampValue: serverTimestamp()
@@ -2144,7 +2170,7 @@ function openPlantReportMessengerModal(report) {
     defaultText: buildMessengerSummaryText(report),
     initialMode: "chat",
     initialFormat: "PDF",
-    snapshotPlantOptions: availablePlantSections(report),
+    snapshotPlantOptions: availablePlantSections(report, resolveWorkspacePlants(state)),
     onBuildSnapshotPayload: (targetPlant) => buildPlantSnapshotPayload(report, targetPlant),
     onDownloadFile: (fmt) => {
       if (fmt === "CSV") exportReportCsv(report);
@@ -2192,7 +2218,7 @@ function openDailyLogMessengerModal(dayLog) {
     defaultText: buildDailyLogMessengerText(dayLog, secFilter),
     initialMode: "chat",
     initialFormat: "PDF",
-    snapshotPlantOptions: availableDailyLogSections(dayLog, secFilter),
+    snapshotPlantOptions: availableDailyLogSections(dayLog, secFilter, resolveWorkspacePlants(state)),
     onBuildSnapshotPayload: (targetPlant) => buildDailyLogSnapshotPayload(dayLog, secFilter, targetPlant),
     onDownloadFile: (fmt) => {
       if (fmt === "CSV") exportDailyLogCsv(dayLog, secFilter);
@@ -2274,24 +2300,75 @@ function applyRecalcOrderOps(ops, ownerId, orderId, dispatchesList) {
   }
 }
 
-async function persistPlantSettings(lookbackDays, safetyBufferPct) {
+async function persistPlantSettings(lookbackDays, safetyBufferPct, plantSectionsOverride = undefined) {
   const ownerId = state.activeWorkspaceOwnerId;
   if (!ownerId || !getActiveRole().canEditSettings) return;
   try {
     const ref = doc(db, "users", ownerId, "settings", "plant_state");
+    const existingSections = Array.isArray(state.plantSettings?.plantSections)
+      ? sanitizePlantSectionsList(state.plantSettings.plantSections)
+      : undefined;
+    const nextSections =
+      plantSectionsOverride !== undefined
+        ? sanitizePlantSectionsList(plantSectionsOverride)
+        : existingSections;
+    const resolvedLookback = lookbackDays ?? state.simLookbackDays ?? state.plantSettings?.lookbackDays ?? 14;
+    const resolvedBuffer = safetyBufferPct ?? state.plantSettings?.defaultSafetyBufferPct ?? 15;
     const input = {
       seededOctober2026: state.plantSettings?.seededOctober2026 !== false,
-      lookbackDays,
-      defaultSafetyBufferPct: safetyBufferPct ?? state.plantSettings?.defaultSafetyBufferPct ?? 15
+      lookbackDays: resolvedLookback,
+      defaultSafetyBufferPct: resolvedBuffer,
+      ...(nextSections ? { plantSections: nextSections } : {})
     };
     if (state.plantSettings) {
       await updateDoc(ref, buildSettingsUpdatePayload(input, serverTimestamp()));
     } else {
       await setDoc(ref, buildSettingsCreatePayload(ownerId, input, serverTimestamp()));
     }
+    state.plantSettings = {
+      id: "plant_state",
+      userId: ownerId,
+      ...(state.plantSettings || {}),
+      seededOctober2026: input.seededOctober2026,
+      lookbackDays: resolvedLookback,
+      defaultSafetyBufferPct: resolvedBuffer,
+      ...(nextSections ? { plantSections: nextSections } : {})
+    };
   } catch (err) {
     console.warn("Settings sync note:", err?.message || err);
+    if (plantSectionsOverride !== undefined) throw err;
   }
+}
+
+function buildReassignPlantOps(ownerId, sourcePlantName, targetPlantName) {
+  const sourceLower = sanitizePlantName(sourcePlantName).toLowerCase();
+  const cleanTarget = sanitizePlantName(targetPlantName);
+  if (!ownerId || !sourceLower || !cleanTarget || sourceLower === cleanTarget.toLowerCase()) {
+    return [];
+  }
+  const ops = [];
+  const pushMatches = (items, subcollection, fieldName) => {
+    for (const item of items || []) {
+      if (!item?.id) continue;
+      if (String(item[fieldName] || "").trim().toLowerCase() === sourceLower) {
+        ops.push({
+          type: "update",
+          ref: doc(db, "users", ownerId, subcollection, item.id),
+          data: {
+            [fieldName]: cleanTarget,
+            updatedAt: serverTimestamp()
+          }
+        });
+      }
+    }
+  };
+  pushMatches(state.skus, "skus", "section");
+  pushMatches(state.batches, "production_batches", "section");
+  pushMatches(state.schedules, "schedules", "section");
+  pushMatches(state.boms, "boms", "section");
+  pushMatches(state.reprocessItems, "reprocess_items", "section");
+  pushMatches(state.dispatches, "dispatches", "sourcePlant");
+  return ops;
 }
 
 function getWorkspaceResetCounts() {
@@ -2389,6 +2466,205 @@ const modalActions = {
 
   get canDeleteSkus() {
     return getActiveRole().canDeleteSkus;
+  },
+
+  get canEditSettings() {
+    return getActiveRole().canEditSettings;
+  },
+
+  selectPlantView(plantName) {
+    setActivePlantFilter(plantName);
+    render();
+  },
+
+  async addPlant(rawName) {
+    const ownerId = state.activeWorkspaceOwnerId;
+    if (!ownerId || !getActiveRole().canEditSettings) {
+      showToast("Admin role is required to edit workspace plants.");
+      return false;
+    }
+    const cleanName = sanitizePlantName(rawName);
+    if (!cleanName) {
+      showToast("Enter a valid plant name.");
+      return false;
+    }
+    const current = getConfiguredWorkspacePlants(state.plantSettings);
+    if (current.some((p) => p.toLowerCase() === cleanName.toLowerCase())) {
+      showToast(`Plant "${cleanName}" is already in the list.`);
+      return false;
+    }
+    if (current.length >= 40) {
+      showToast("Maximum of 40 plants reached.");
+      return false;
+    }
+    try {
+      const nextList = [...current, cleanName];
+      await persistPlantSettings(state.simLookbackDays, state.simBufferPct, nextList);
+      showToast(`Added plant "${cleanName}".`);
+      logBreadcrumb({
+        category: "System",
+        action: "Added Plant Section",
+        details: cleanName,
+        entityRef: cleanName,
+        severity: "Success"
+      });
+      render();
+      return true;
+    } catch (err) {
+      showToast(err?.message || "Failed to add plant.");
+      return false;
+    }
+  },
+
+  async renamePlant(oldName, rawNewName) {
+    const ownerId = state.activeWorkspaceOwnerId;
+    if (!ownerId || !getActiveRole().canEditSettings) {
+      showToast("Admin role is required to rename plants.");
+      return false;
+    }
+    const cleanOld = sanitizePlantName(oldName);
+    const cleanNew = sanitizePlantName(rawNewName);
+    if (!cleanOld || !cleanNew) {
+      showToast("Enter a valid plant name.");
+      return false;
+    }
+    if (cleanOld === cleanNew) return true;
+    const current = getConfiguredWorkspacePlants(state.plantSettings);
+    const dup = current.find(
+      (p) => p.toLowerCase() === cleanNew.toLowerCase() && p.toLowerCase() !== cleanOld.toLowerCase()
+    );
+    if (dup) {
+      showToast(`Another plant named "${dup}" already exists.`);
+      return false;
+    }
+    const nextList = current.map((p) => (p.toLowerCase() === cleanOld.toLowerCase() ? cleanNew : p));
+    if (!nextList.some((p) => p.toLowerCase() === cleanNew.toLowerCase())) {
+      nextList.push(cleanNew);
+    }
+    try {
+      const ops = buildReassignPlantOps(ownerId, cleanOld, cleanNew);
+      if (ops.length > 0) {
+        await commitOperationsInChunks(ops);
+      }
+      await persistPlantSettings(state.simLookbackDays, state.simBufferPct, nextList);
+
+      const selMap = { ...(state.snapshotBranchSelections || {}) };
+      const oldSelKey = Object.keys(selMap).find((k) => k.toLowerCase() === cleanOld.toLowerCase());
+      if (oldSelKey) {
+        const prevModules = selMap[oldSelKey];
+        delete selMap[oldSelKey];
+        selMap[cleanNew] = prevModules;
+        writeSnapshotBranchSelections(ownerId, selMap);
+      }
+
+      if (state.sectionFilter && state.sectionFilter.toLowerCase() === cleanOld.toLowerCase()) {
+        state.sectionFilter = cleanNew;
+        state.dailySectionFilter = cleanNew;
+        state.reportSectionFilter = cleanNew;
+      }
+
+      showToast(
+        ops.length > 0
+          ? `Renamed "${cleanOld}" to "${cleanNew}" and updated ${ops.length} record(s).`
+          : `Renamed "${cleanOld}" to "${cleanNew}".`
+      );
+      logBreadcrumb({
+        category: "System",
+        action: "Renamed Plant Section",
+        details: `${cleanOld} -> ${cleanNew} (${ops.length} record(s) updated)`,
+        entityRef: cleanNew,
+        severity: "Info"
+      });
+      render();
+      return true;
+    } catch (err) {
+      showToast(err?.message || "Failed to rename plant.");
+      return false;
+    }
+  },
+
+  async deletePlant(plantName, reassignTo = "") {
+    const ownerId = state.activeWorkspaceOwnerId;
+    if (!ownerId || !getActiveRole().canEditSettings) {
+      showToast("Admin role is required to delete plants.");
+      return false;
+    }
+    const cleanTarget = sanitizePlantName(plantName);
+    const current = getConfiguredWorkspacePlants(state.plantSettings);
+    const remaining = current.filter((p) => p.toLowerCase() !== cleanTarget.toLowerCase());
+    if (remaining.length < 1) {
+      showToast("At least one active plant is required.");
+      return false;
+    }
+    const cleanReassign = sanitizePlantName(reassignTo);
+    try {
+      const ops =
+        cleanReassign && cleanReassign.toLowerCase() !== cleanTarget.toLowerCase()
+          ? buildReassignPlantOps(ownerId, cleanTarget, cleanReassign)
+          : [];
+      if (ops.length > 0) {
+        await commitOperationsInChunks(ops);
+      }
+      await persistPlantSettings(state.simLookbackDays, state.simBufferPct, remaining);
+
+      const selMap = { ...(state.snapshotBranchSelections || {}) };
+      const oldSelKey = Object.keys(selMap).find((k) => k.toLowerCase() === cleanTarget.toLowerCase());
+      if (oldSelKey) {
+        delete selMap[oldSelKey];
+        writeSnapshotBranchSelections(ownerId, selMap);
+      }
+
+      if (state.sectionFilter && state.sectionFilter.toLowerCase() === cleanTarget.toLowerCase()) {
+        setActivePlantFilter("ALL");
+      }
+
+      showToast(
+        ops.length > 0
+          ? `Deleted "${cleanTarget}" and moved ${ops.length} record(s) to "${cleanReassign}".`
+          : `Deleted plant "${cleanTarget}".`
+      );
+      logBreadcrumb({
+        category: "System",
+        action: "Deleted Plant Section",
+        details: ops.length > 0 ? `${cleanTarget} (moved ${ops.length} records to ${cleanReassign})` : cleanTarget,
+        entityRef: cleanTarget,
+        severity: "Warning"
+      });
+      render();
+      return true;
+    } catch (err) {
+      showToast(err?.message || "Failed to delete plant.");
+      return false;
+    }
+  },
+
+  async restoreDefaultPlants() {
+    const ownerId = state.activeWorkspaceOwnerId;
+    if (!ownerId || !getActiveRole().canEditSettings) {
+      showToast("Admin role is required to restore default plants.");
+      return false;
+    }
+    try {
+      await persistPlantSettings(state.simLookbackDays, state.simBufferPct, [...PLANT_SECTIONS]);
+      if (state.sectionFilter && state.sectionFilter !== "ALL") {
+        const validPlants = resolveWorkspacePlants(state);
+        if (!validPlants.some((p) => p.toLowerCase() === state.sectionFilter.toLowerCase())) {
+          setActivePlantFilter("ALL");
+        }
+      }
+      showToast(`Restored default ${PLANT_SECTIONS.length} Bulacan Plant sections.`);
+      logBreadcrumb({
+        category: "System",
+        action: "Restored Default Plants",
+        details: PLANT_SECTIONS.join(", "),
+        severity: "Info"
+      });
+      render();
+      return true;
+    } catch (err) {
+      showToast(err?.message || "Failed to restore default plants.");
+      return false;
+    }
   },
 
   deleteSku(sku) {
@@ -2650,6 +2926,7 @@ const modalActions = {
               section:
                 cleanInput.sourcePlant ||
                 state.skus.find((s) => s.productName === cleanInput.productName)?.section ||
+                resolveWorkspacePlants(state)[0] ||
                 PLANT_SECTIONS[0],
               returnedDate: cleanInput.date,
               returnedBags: cleanInput.returnedBags,
@@ -2915,7 +3192,7 @@ const modalActions = {
 
   async bulkImportBatches(rawText, defaultSection) {
     const ownerId = state.activeWorkspaceOwnerId;
-    const rows = parseBulkBatchRows(rawText, defaultSection);
+    const rows = parseBulkBatchRows(rawText, defaultSection, resolveWorkspacePlants(state));
     if (!rows.length) {
       showToast("No valid rows parsed. Use: Date, Section, Product, Bags, BagKg, ActualKg, Remarks");
       return;
@@ -3472,10 +3749,11 @@ function render() {
 
   const topPlantSelect = document.getElementById("topbar-plant-select");
   if (topPlantSelect) {
+    const workspacePlants = resolveWorkspacePlants(state);
     const activePlant = state.sectionFilter || "ALL";
     topPlantSelect.innerHTML = [
-      `<option value="ALL" ${activePlant === "ALL" ? "selected" : ""}>All Plants (4 Sections)</option>`,
-      ...PLANT_SECTIONS.map(
+      `<option value="ALL" ${activePlant === "ALL" ? "selected" : ""}>All Plants (${workspacePlants.length} ${workspacePlants.length === 1 ? "Section" : "Sections"})</option>`,
+      ...workspacePlants.map(
         (sec) => `<option value="${escapeHtml(sec)}" ${activePlant === sec ? "selected" : ""}>${escapeHtml(sec)}</option>`
       )
     ].join("");
@@ -3483,6 +3761,11 @@ function render() {
       setActivePlantFilter(topPlantSelect.value);
       render();
     };
+  }
+
+  const topManagePlantsBtn = document.getElementById("topbar-manage-plants-btn");
+  if (topManagePlantsBtn) {
+    topManagePlantsBtn.onclick = () => openManagePlantsModal(state, modalActions);
   }
 
   const headerSync = computeHeaderSyncStatus({
@@ -3714,7 +3997,8 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
       dispatches: state.dispatches,
       orders: state.orders,
       schedules: state.schedules,
-      summaries
+      summaries,
+      plantSections: resolveWorkspacePlants(state)
     });
 
   const sumGoRepBtn = document.getElementById("summary-goto-reports-btn");
@@ -3832,7 +4116,8 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
     if (applyAllBranchesBtn) {
       applyAllBranchesBtn.onclick = () => {
         const activeModules = resolveSnapshotModulesForBranch(state.snapshotBranchSelections, activeSnapBranch);
-        const allKeys = getSnapshotBranchKeys(availableSummarySections(summaries));
+        const workspacePlants = resolveWorkspacePlants(state);
+        const allKeys = getSnapshotBranchKeys(availableSummarySections(summaries, workspacePlants), workspacePlants);
         const updatedMap = {};
         for (const key of allKeys) {
           updatedMap[key] = [...activeModules];
@@ -3893,7 +4178,8 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
     const msgBtn = document.getElementById("fg-snap-messenger-btn");
     if (msgBtn) {
       msgBtn.onclick = () => {
-        const snapPlants = getSnapshotBranchKeys(availableSummarySections(summaries)).filter(
+        const workspacePlants = resolveWorkspacePlants(state);
+        const snapPlants = getSnapshotBranchKeys(availableSummarySections(summaries, workspacePlants), workspacePlants).filter(
           (k) => k !== SNAPSHOT_ALL_BRANCH_KEY
         );
         const activePayload = buildActiveBranchPayload(activeSnapBranch);
@@ -3956,6 +4242,11 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
 
   const invSec = document.getElementById("inv-section-filter");
   if (invSec) invSec.onchange = () => { setActivePlantFilter(invSec.value); render(); };
+
+  const invManagePlantsBtn = document.getElementById("inv-manage-plants-btn");
+  if (invManagePlantsBtn) {
+    invManagePlantsBtn.onclick = () => openManagePlantsModal(state, modalActions);
+  }
 
   const invStatus = document.getElementById("inv-status-filter");
   if (invStatus) invStatus.onchange = () => { state.inventoryStatusFilter = invStatus.value; render(); };
@@ -4755,7 +5046,7 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
   if (batchAddBtn) batchAddBtn.onclick = () => openBatchModal(state, null, modalActions);
 
   const batchBulkBtn = document.getElementById("batch-bulk-btn");
-  if (batchBulkBtn) batchBulkBtn.onclick = () => openBulkBatchModal(modalActions);
+  if (batchBulkBtn) batchBulkBtn.onclick = () => openBulkBatchModal(modalActions, state);
 
   viewRoot.querySelectorAll("[data-edit-batch]").forEach((btn) => {
     btn.onclick = () => {
@@ -5110,7 +5401,8 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
       dispatches: state.dispatches,
       orders: state.orders,
       schedules: state.schedules,
-      summaries
+      summaries,
+      plantSections: resolveWorkspacePlants(state)
     });
 
   const repStart = document.getElementById("report-start-date");
@@ -5548,6 +5840,7 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
           workspaceOwnerId: genPass.workspaceOwnerId,
           inviteId: genPass.inviteId,
           plantSection: genPass.plantSection,
+          plantSections: resolveWorkspacePlants(state),
           inviteCode: genPass.inviteCode,
           baseUrl: getWebOriginBase()
         });
@@ -5576,13 +5869,13 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
     };
   }
   const teamInviteBtn = document.getElementById("team-invite-btn");
-  if (teamInviteBtn) teamInviteBtn.onclick = () => openInviteMemberModal(modalActions);
+  if (teamInviteBtn) teamInviteBtn.onclick = () => openInviteMemberModal(modalActions, state);
 
   viewRoot.querySelectorAll("[data-copy-invite-code]").forEach((btn) => {
     btn.onclick = async () => {
       const inv = state.workspaceInvites.find((i) => i.id === btn.dataset.copyInviteCode);
       if (!inv) return;
-      const plantScope = extractPlantFromWorkspaceName(inv.workspaceName);
+      const plantScope = extractPlantFromWorkspaceName(inv.workspaceName, resolveWorkspacePlants(state));
       const code = buildWorkspaceInviteCode({
         inviteId: inv.id,
         workspaceOwnerId: inv.workspaceOwnerId || ownerId,
@@ -5597,7 +5890,8 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
     btn.onclick = () => {
       const inv = state.workspaceInvites.find((i) => i.id === btn.dataset.gmailInvite);
       if (!inv) return;
-      const plantScope = extractPlantFromWorkspaceName(inv.workspaceName);
+      const workspacePlants = resolveWorkspacePlants(state);
+      const plantScope = extractPlantFromWorkspaceName(inv.workspaceName, workspacePlants);
       const inviteCode = buildWorkspaceInviteCode({
         inviteId: inv.id,
         workspaceOwnerId: inv.workspaceOwnerId || ownerId,
@@ -5608,10 +5902,11 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
         recipientName: inv.memberDisplayName,
         role: inv.role,
         inviterEmail: state.user?.email || "",
-        workspaceName: inv.workspaceName || formatPlantWorkspaceName(plantScope),
+        workspaceName: inv.workspaceName || formatPlantWorkspaceName(plantScope, workspacePlants),
         workspaceOwnerId: inv.workspaceOwnerId || ownerId,
         inviteId: inv.id,
         plantSection: plantScope,
+        plantSections: workspacePlants,
         inviteCode,
         baseUrl: getWebOriginBase()
       });
@@ -5623,7 +5918,8 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
     btn.onclick = async () => {
       const inv = state.workspaceInvites.find((i) => i.id === btn.dataset.copyInviteLink);
       if (!inv) return;
-      const plantScope = extractPlantFromWorkspaceName(inv.workspaceName);
+      const workspacePlants = resolveWorkspacePlants(state);
+      const plantScope = extractPlantFromWorkspaceName(inv.workspaceName, workspacePlants);
       const inviteCode = buildWorkspaceInviteCode({
         inviteId: inv.id,
         workspaceOwnerId: inv.workspaceOwnerId || ownerId,

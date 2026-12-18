@@ -18,6 +18,102 @@ export const PLANT_SECTIONS = [
   "SELECTA"
 ];
 
+export function sanitizePlantName(raw = "") {
+  return String(raw || "").replace(/\s+/g, " ").trim().slice(0, 80);
+}
+
+export function sanitizePlantSectionsList(list, { fallbackToDefaults = true } = {}) {
+  const source = Array.isArray(list) ? list : [];
+  const seen = new Set();
+  const result = [];
+  for (const item of source) {
+    const clean = sanitizePlantName(item);
+    if (!clean || clean.toUpperCase() === "ALL") continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(clean);
+    if (result.length >= 40) break;
+  }
+  if (!result.length && fallbackToDefaults) {
+    return [...PLANT_SECTIONS];
+  }
+  return result;
+}
+
+export function getConfiguredWorkspacePlants(plantSettings = null) {
+  if (Array.isArray(plantSettings?.plantSections) && plantSettings.plantSections.length > 0) {
+    return sanitizePlantSectionsList(plantSettings.plantSections, { fallbackToDefaults: true });
+  }
+  return [...PLANT_SECTIONS];
+}
+
+export function resolveWorkspacePlants({
+  plantSettings = null,
+  skus = [],
+  batches = [],
+  schedules = [],
+  boms = [],
+  dispatches = [],
+  reprocessItems = [],
+  includeRecordSections = true
+} = {}) {
+  const configured = getConfiguredWorkspacePlants(plantSettings);
+  if (!includeRecordSections) return configured;
+
+  const seen = new Set(configured.map((p) => p.toLowerCase()));
+  const extras = [];
+  const collect = (raw) => {
+    const clean = sanitizePlantName(raw);
+    if (!clean || clean.toUpperCase() === "ALL") return;
+    const lower = clean.toLowerCase();
+    if (seen.has(lower)) return;
+    seen.add(lower);
+    extras.push(clean);
+  };
+  for (const s of Array.isArray(skus) ? skus : []) collect(s?.section);
+  for (const b of Array.isArray(batches) ? batches : []) collect(b?.section);
+  for (const sc of Array.isArray(schedules) ? schedules : []) collect(sc?.section);
+  for (const bm of Array.isArray(boms) ? boms : []) collect(bm?.section);
+  for (const rp of Array.isArray(reprocessItems) ? reprocessItems : []) collect(rp?.section);
+  for (const d of Array.isArray(dispatches) ? dispatches : []) collect(d?.sourcePlant);
+  return [...configured, ...extras].slice(0, 60);
+}
+
+export function countRecordsUsingPlant(
+  plantName,
+  {
+    skus = [],
+    batches = [],
+    schedules = [],
+    boms = [],
+    dispatches = [],
+    reprocessItems = []
+  } = {}
+) {
+  const target = sanitizePlantName(plantName).toLowerCase();
+  if (!target) {
+    return { skus: 0, batches: 0, schedules: 0, boms: 0, reprocessItems: 0, dispatches: 0, total: 0 };
+  }
+  const eq = (val) => sanitizePlantName(val).toLowerCase() === target;
+  const counts = {
+    skus: (Array.isArray(skus) ? skus : []).filter((x) => eq(x?.section)).length,
+    batches: (Array.isArray(batches) ? batches : []).filter((x) => eq(x?.section)).length,
+    schedules: (Array.isArray(schedules) ? schedules : []).filter((x) => eq(x?.section)).length,
+    boms: (Array.isArray(boms) ? boms : []).filter((x) => eq(x?.section)).length,
+    reprocessItems: (Array.isArray(reprocessItems) ? reprocessItems : []).filter((x) => eq(x?.section)).length,
+    dispatches: (Array.isArray(dispatches) ? dispatches : []).filter((x) => eq(x?.sourcePlant)).length
+  };
+  counts.total =
+    counts.skus +
+    counts.batches +
+    counts.schedules +
+    counts.boms +
+    counts.reprocessItems +
+    counts.dispatches;
+  return counts;
+}
+
 export const RAW_CATEGORIES = [
   "Grains & Energy",
   "Protein Meals",
@@ -467,30 +563,52 @@ export const PLANT_CODE_TAGS = {
   SELECTA: "SEL"
 };
 
-export function normalizePlantSectionTarget(plantSection = "ALL") {
-  const raw = String(plantSection || "").trim().toUpperCase();
-  const matched = PLANT_SECTIONS.find((sec) => sec.toUpperCase() === raw);
+export function buildPlantCodeTag(plantSection = "ALL") {
+  const raw = sanitizePlantName(plantSection).toUpperCase();
+  if (!raw || raw === "ALL") return "ALL";
+  if (PLANT_CODE_TAGS[raw]) return PLANT_CODE_TAGS[raw];
+  const words = raw.split(/[^A-Z0-9]+/).filter(Boolean);
+  if (words.length >= 2) {
+    return words.map((w) => w[0]).join("").slice(0, 4).padEnd(3, words[0][1] || "X");
+  }
+  return raw.replace(/[^A-Z0-9]/g, "").slice(0, 3) || "PLT";
+}
+
+export function normalizePlantSectionTarget(plantSection = "ALL", plantSections = PLANT_SECTIONS) {
+  const list = sanitizePlantSectionsList(plantSections, { fallbackToDefaults: true });
+  const raw = sanitizePlantName(plantSection).toUpperCase();
+  if (!raw || raw === "ALL") return "ALL";
+  const matched = list.find((sec) => sec.toUpperCase() === raw);
   return matched || "ALL";
 }
 
-export function formatPlantWorkspaceName(plantSection = "ALL") {
-  const normalized = normalizePlantSectionTarget(plantSection);
+export function formatPlantWorkspaceName(plantSection = "ALL", plantSections = PLANT_SECTIONS) {
+  const normalized = normalizePlantSectionTarget(plantSection, plantSections);
   return normalized === "ALL" ? "Bulacan Plant" : `Bulacan Plant • ${normalized}`;
 }
 
-export function extractPlantFromWorkspaceName(workspaceName = "") {
+export function extractPlantFromWorkspaceName(workspaceName = "", plantSections = PLANT_SECTIONS) {
+  const list = sanitizePlantSectionsList(plantSections, { fallbackToDefaults: true });
   const upper = String(workspaceName || "").toUpperCase();
-  const matched = PLANT_SECTIONS.find((sec) => upper.includes(sec.toUpperCase()));
-  return matched || "ALL";
+  const matched = list.find((sec) => upper.includes(sec.toUpperCase()));
+  if (matched) return matched;
+  const bulletIdx = String(workspaceName || "").indexOf("•");
+  if (bulletIdx >= 0) {
+    const afterBullet = sanitizePlantName(String(workspaceName || "").slice(bulletIdx + 1));
+    if (afterBullet && afterBullet.toUpperCase() !== "ALL") return afterBullet;
+  }
+  return "ALL";
 }
 
 export function buildWorkspaceInviteCode({
   inviteId = "",
   workspaceOwnerId = "",
-  plantSection = "ALL"
+  plantSection = "ALL",
+  plantSections = PLANT_SECTIONS
 } = {}) {
-  const normalizedPlant = normalizePlantSectionTarget(plantSection);
-  const tag = PLANT_CODE_TAGS[normalizedPlant] || "ALL";
+  const list = sanitizePlantSectionsList(plantSections, { fallbackToDefaults: true });
+  const normalizedPlant = normalizePlantSectionTarget(plantSection, list);
+  const tag = PLANT_CODE_TAGS[normalizedPlant] || buildPlantCodeTag(normalizedPlant);
   const cleanInvite = String(inviteId || "").trim();
   const lastSegment = cleanInvite.includes("_")
     ? cleanInvite.slice(cleanInvite.lastIndexOf("_") + 1)
@@ -505,15 +623,21 @@ export function buildWorkspaceInviteCode({
   return `10K-${tag}-${token}`;
 }
 
-export function parseInviteQueryParams(searchStr = "") {
+export function parseInviteQueryParams(searchStr = "", plantSections = null) {
   const params = new URLSearchParams(searchStr || "");
+  const rawPlant = sanitizePlantName(params.get("plant") || "");
+  const resolvedPlant = plantSections
+    ? normalizePlantSectionTarget(rawPlant, plantSections)
+    : rawPlant && rawPlant.toUpperCase() !== "ALL"
+      ? PLANT_SECTIONS.find((sec) => sec.toUpperCase() === rawPlant.toUpperCase()) || rawPlant
+      : "ALL";
   return {
     action: params.get("action") || "",
     inviteId: (params.get("invite") || "").trim(),
     workspaceOwnerId: (params.get("workspace") || "").trim(),
     email: (params.get("email") || "").trim().toLowerCase(),
     role: (params.get("role") || "").trim(),
-    plant: normalizePlantSectionTarget(params.get("plant") || ""),
+    plant: resolvedPlant,
     inviteCode: (params.get("code") || "").trim().toUpperCase()
   };
 }
@@ -525,7 +649,8 @@ export function buildWebInviteLink({
   role = "Operator",
   inviteId = "",
   plantSection = "ALL",
-  inviteCode = ""
+  inviteCode = "",
+  plantSections = PLANT_SECTIONS
 }) {
   const cleanBase = String(baseUrl || HOSTED_WEB_URL).replace(/\/+$/, "");
   const params = new URLSearchParams();
@@ -534,7 +659,7 @@ export function buildWebInviteLink({
   if (workspaceOwnerId) params.set("workspace", String(workspaceOwnerId).trim());
   if (recipientEmail) params.set("email", String(recipientEmail).trim().toLowerCase());
   params.set("role", resolveRole(role).label);
-  const normalizedPlant = normalizePlantSectionTarget(plantSection);
+  const normalizedPlant = normalizePlantSectionTarget(plantSection, plantSections);
   if (normalizedPlant !== "ALL") params.set("plant", normalizedPlant);
   if (String(inviteCode || "").trim()) params.set("code", String(inviteCode).trim().toUpperCase());
   return `${cleanBase}/?${params.toString()}`;
@@ -551,18 +676,19 @@ export function buildInviteEmailPayload({
   plantSection = "",
   inviteCode = "",
   customNote = "",
-  baseUrl = HOSTED_WEB_URL
+  baseUrl = HOSTED_WEB_URL,
+  plantSections = PLANT_SECTIONS
 }) {
   const cleanRecipient = String(recipientEmail || "").trim().toLowerCase();
   const greetingName = String(recipientName || "").trim() || cleanRecipient.split("@")[0] || "Team Member";
   const inviter = String(inviterEmail || "").trim() || "a workspace administrator";
   const resolvedRole = resolveRole(role);
   const resolvedPlant = plantSection
-    ? normalizePlantSectionTarget(plantSection)
-    : extractPlantFromWorkspaceName(workspaceName);
+    ? normalizePlantSectionTarget(plantSection, plantSections)
+    : extractPlantFromWorkspaceName(workspaceName, plantSections);
   const resolvedCode =
     String(inviteCode || "").trim().toUpperCase() ||
-    (inviteId ? buildWorkspaceInviteCode({ inviteId, workspaceOwnerId, plantSection: resolvedPlant }) : "");
+    (inviteId ? buildWorkspaceInviteCode({ inviteId, workspaceOwnerId, plantSection: resolvedPlant, plantSections }) : "");
   const inviteLink = buildWebInviteLink({
     baseUrl,
     workspaceOwnerId,
@@ -570,7 +696,8 @@ export function buildInviteEmailPayload({
     role: resolvedRole.label,
     inviteId,
     plantSection: resolvedPlant,
-    inviteCode: resolvedCode
+    inviteCode: resolvedCode,
+    plantSections
   });
   const subject = `Invitation to join ${workspaceName} (10K Agri Ops) as ${resolvedRole.label}`;
   const lines = [
@@ -612,7 +739,8 @@ export async function generatePendingInvitePass({
   plantSection = "ALL",
   role = "Operator",
   baseUrl = HOSTED_WEB_URL,
-  timestampValue = null
+  timestampValue = null,
+  plantSections = PLANT_SECTIONS
 } = {}) {
   const cleanOwnerId = String(ownerId || "").trim();
   const cleanEmail = String(memberEmail || "").trim().toLowerCase();
@@ -620,14 +748,15 @@ export async function generatePendingInvitePass({
   if (!cleanEmail || cleanEmail.length < 3 || !cleanEmail.includes("@") || !cleanEmail.includes(".")) {
     throw new Error("Enter a valid Google email address.");
   }
-  const resolvedPlant = normalizePlantSectionTarget(plantSection);
-  const workspaceName = formatPlantWorkspaceName(resolvedPlant);
+  const resolvedPlant = normalizePlantSectionTarget(plantSection, plantSections);
+  const workspaceName = formatPlantWorkspaceName(resolvedPlant, plantSections);
   const resolvedRole = resolveRole(role).label;
   const inviteId = await buildInviteDocId(cleanOwnerId, cleanEmail);
   const inviteCode = buildWorkspaceInviteCode({
     inviteId,
     workspaceOwnerId: cleanOwnerId,
-    plantSection: resolvedPlant
+    plantSection: resolvedPlant,
+    plantSections
   });
   const inviteLink = buildWebInviteLink({
     baseUrl,
@@ -636,7 +765,8 @@ export async function generatePendingInvitePass({
     role: resolvedRole,
     inviteId,
     plantSection: resolvedPlant,
-    inviteCode
+    inviteCode,
+    plantSections
   });
   const firestorePayload = buildWorkspaceInvitePayload(
     {
@@ -674,7 +804,7 @@ export async function generatePendingInvitePass({
   };
 }
 
-export function findMatchingInviteByCodeOrLink(invites = [], rawInput = "") {
+export function findMatchingInviteByCodeOrLink(invites = [], rawInput = "", plantSections = PLANT_SECTIONS) {
   const trimmed = String(rawInput || "").trim();
   if (!trimmed) return null;
 
@@ -683,7 +813,7 @@ export function findMatchingInviteByCodeOrLink(invites = [], rawInput = "") {
   let queryPlant = "";
   if (trimmed.includes("://") || trimmed.includes("?") || trimmed.includes("invite=") || trimmed.includes("code=")) {
     const searchPart = trimmed.includes("?") ? trimmed.slice(trimmed.indexOf("?")) : `?${trimmed}`;
-    const parsed = parseInviteQueryParams(searchPart);
+    const parsed = parseInviteQueryParams(searchPart, null);
     queryInviteId = parsed.inviteId;
     queryCode = parsed.inviteCode;
     queryPlant = parsed.plant;
@@ -695,16 +825,22 @@ export function findMatchingInviteByCodeOrLink(invites = [], rawInput = "") {
 
   for (const inv of invites) {
     if (!inv || !inv.id) continue;
-    const invPlant = extractPlantFromWorkspaceName(inv.workspaceName);
+    const invPlant = extractPlantFromWorkspaceName(inv.workspaceName, plantSections);
+    const effectiveSections = sanitizePlantSectionsList(
+      [...PLANT_SECTIONS, ...(Array.isArray(plantSections) ? plantSections : []), ...(invPlant && invPlant !== "ALL" ? [invPlant] : [])],
+      { fallbackToDefaults: true }
+    );
     const invCode = buildWorkspaceInviteCode({
       inviteId: inv.id,
       workspaceOwnerId: inv.workspaceOwnerId,
-      plantSection: invPlant
+      plantSection: invPlant,
+      plantSections: effectiveSections
     });
     const genericCode = buildWorkspaceInviteCode({
       inviteId: inv.id,
       workspaceOwnerId: inv.workspaceOwnerId,
-      plantSection: "ALL"
+      plantSection: "ALL",
+      plantSections: effectiveSections
     });
     const matchesId = Boolean(queryInviteId && inv.id === queryInviteId);
     const matchesCode = Boolean(
@@ -716,7 +852,7 @@ export function findMatchingInviteByCodeOrLink(invites = [], rawInput = "") {
     if (matchesId || matchesCode) {
       return {
         invite: inv,
-        plantSection: normalizePlantSectionTarget(queryPlant || invPlant)
+        plantSection: normalizePlantSectionTarget(queryPlant || invPlant, effectiveSections)
       };
     }
   }
@@ -1309,6 +1445,7 @@ export function buildPlantReport({
   endDate,
   sectionFilter = "ALL",
   includedSections = REPORT_SECTION_OPTIONS,
+  plantSections = PLANT_SECTIONS,
   skus = [],
   batches = [],
   dispatches = [],
@@ -1333,9 +1470,19 @@ export function buildPlantReport({
   });
   const filteredSummaries = summaries.filter((s) => sectionFilter === "ALL" || s.sku.section === sectionFilter);
 
-  const sectionSummaries = PLANT_SECTIONS.filter((sec) => sectionFilter === "ALL" || sec === sectionFilter).map((sec) => {
-    const sb = filteredBatches.filter((b) => b.section === sec);
-    const ss = summaries.filter((s) => s.sku.section === sec);
+  const reportSections = orderedSectionsForNames(
+    [
+      ...sanitizePlantSectionsList(plantSections, { fallbackToDefaults: true }),
+      ...skus.map((s) => s?.section),
+      ...filteredBatches.map((b) => b?.section),
+      ...summaries.map((s) => s?.sku?.section)
+    ],
+    plantSections
+  );
+  const sectionSummaries = reportSections.filter((sec) => sectionFilter === "ALL" || sec === sectionFilter).map((sec) => {
+    const secLower = sec.toLowerCase();
+    const sb = filteredBatches.filter((b) => String(b.section || "").toLowerCase() === secLower);
+    const ss = summaries.filter((s) => String(s.sku?.section || "").toLowerCase() === secLower);
     const exp = sb.reduce((sum, b) => sum + Number(b.expectedWeightKg || 0), 0);
     const rec = sb.reduce((sum, b) => sum + Number(b.actualRecoveredKg || 0), 0);
     return {
@@ -1748,11 +1895,19 @@ export function buildMailtoUrl({ to = "", subject = "", body = "" }) {
 // FIRESTORE PAYLOAD BUILDERS (MATCHING firestore.rules 100%)
 // =========================================================================
 
+function sanitizeSectionField(value, fallback = PLANT_SECTIONS[0]) {
+  const clean = sanitizePlantName(value);
+  if (clean && clean.toUpperCase() !== "ALL") return clean;
+  const fb = sanitizePlantName(fallback);
+  if (fb && fb.toUpperCase() !== "ALL") return fb;
+  return PLANT_SECTIONS[0];
+}
+
 export function buildSkuCreatePayload(uid, input, serverTimestampValue) {
   return {
     userId: String(uid).trim(),
     productName: String(input.productName || "").trim().slice(0, 120),
-    section: PLANT_SECTIONS.includes(input.section) ? input.section : PLANT_SECTIONS[0],
+    section: sanitizeSectionField(input.section, PLANT_SECTIONS[0]),
     openingStockKg: Math.max(0, Number(input.openingStockKg || 0)),
     standardBagWeightKg: Math.max(0.1, Number(input.standardBagWeightKg || 25)),
     targetRecoveryPct: Math.min(120, Math.max(1, Number(input.targetRecoveryPct || 99.5))),
@@ -1766,7 +1921,7 @@ export function buildSkuCreatePayload(uid, input, serverTimestampValue) {
 export function buildSkuUpdatePayload(input, serverTimestampValue) {
   return {
     productName: String(input.productName || "").trim().slice(0, 120),
-    section: PLANT_SECTIONS.includes(input.section) ? input.section : PLANT_SECTIONS[0],
+    section: sanitizeSectionField(input.section, PLANT_SECTIONS[0]),
     openingStockKg: Math.max(0, Number(input.openingStockKg || 0)),
     standardBagWeightKg: Math.max(0.1, Number(input.standardBagWeightKg || 25)),
     targetRecoveryPct: Math.min(120, Math.max(1, Number(input.targetRecoveryPct || 99.5))),
@@ -1870,7 +2025,8 @@ export function buildDispatchCreatePayload(uid, input, serverTimestampValue) {
   const bags = Math.max(1, Math.round(Number(input.bagsDispatched || 1)));
   const bagWeightKg = Math.max(0.1, Number(input.bagWeightKg || 25));
   const totalWeightKg = Number((bags * bagWeightKg).toFixed(2));
-  const sourcePlant = PLANT_SECTIONS.includes(input.sourcePlant) ? input.sourcePlant : "";
+  const rawSourcePlant = sanitizePlantName(input.sourcePlant);
+  const sourcePlant = rawSourcePlant && rawSourcePlant.toUpperCase() !== "ALL" ? rawSourcePlant : "";
   const isHeld = Boolean(input.isHeld);
   const returnConfirmed = Boolean(input.returnConfirmed);
   const hasReturn = Boolean(input.hasReturn || returnConfirmed);
@@ -1927,7 +2083,7 @@ export function buildBatchCreatePayload(uid, input, serverTimestampValue) {
   return {
     userId: String(uid).trim(),
     date: String(input.date || todayIsoDate()),
-    section: PLANT_SECTIONS.includes(input.section) ? input.section : PLANT_SECTIONS[0],
+    section: sanitizeSectionField(input.section, PLANT_SECTIONS[0]),
     productName: String(input.productName || "").trim().slice(0, 120),
     bagsProduced: bags,
     bagWeightKg,
@@ -1959,7 +2115,7 @@ export function buildScheduleCreatePayload(uid, input, serverTimestampValue) {
   return {
     userId: String(uid).trim(),
     scheduledDate: String(input.scheduledDate || todayIsoDate()),
-    section: PLANT_SECTIONS.includes(input.section) ? input.section : PLANT_SECTIONS[0],
+    section: sanitizeSectionField(input.section, PLANT_SECTIONS[0]),
     productName: String(input.productName || "").trim().slice(0, 120),
     targetBags: bags,
     bagWeightKg,
@@ -1979,11 +2135,7 @@ export function buildScheduleCreatePayload(uid, input, serverTimestampValue) {
 export function buildMultipleSchedulesCreatePayloads(uid, baseInput = {}, items = [], serverTimestampValue) {
   const cleanItems = (Array.isArray(items) ? items : [])
     .map((item) => ({
-      section: PLANT_SECTIONS.includes(item?.section)
-        ? item.section
-        : PLANT_SECTIONS.includes(baseInput.section)
-        ? baseInput.section
-        : PLANT_SECTIONS[0],
+      section: sanitizeSectionField(item?.section || baseInput.section, PLANT_SECTIONS[0]),
       productName: String(item?.productName || "").trim().slice(0, 120),
       targetBags: Math.round(Number(item?.targetBags || 0)),
       bagWeightKg: Number(item?.bagWeightKg || 0),
@@ -2082,7 +2234,7 @@ export function buildBomCreatePayload(uid, input, serverTimestampValue) {
   return {
     userId: String(uid).trim(),
     productName: String(input.productName || "").trim().slice(0, 120),
-    section: PLANT_SECTIONS.includes(input.section) ? input.section : PLANT_SECTIONS[0],
+    section: sanitizeSectionField(input.section, PLANT_SECTIONS[0]),
     batchBaseKg: Math.min(100000, Math.max(1, Number(input.batchBaseKg || 1000))),
     yieldLossPct: Math.min(50, Math.max(0, Number(input.yieldLossPct || 1.5))),
     lines,
@@ -2116,7 +2268,7 @@ export function buildReprocessCreatePayload(uid, input, serverTimestampValue) {
     drReference: String(input.drReference || "").trim().slice(0, 80),
     customer: String(input.customer || "").trim().slice(0, 120),
     productName: String(input.productName || "").trim().slice(0, 120),
-    section: PLANT_SECTIONS.includes(input.section) ? input.section : PLANT_SECTIONS[0],
+    section: sanitizeSectionField(input.section, PLANT_SECTIONS[0]),
     returnedDate: isValidIsoDateStr(input.returnedDate) ? input.returnedDate : todayIsoDate(),
     returnedBags,
     bagWeightKg,
@@ -2162,7 +2314,7 @@ export function buildCustomerUpdatePayload(input, serverTimestampValue) {
 }
 
 export function buildSettingsCreatePayload(uid, input, serverTimestampValue) {
-  return {
+  const payload = {
     userId: String(uid).trim(),
     seededOctober2026: input.seededOctober2026 !== false,
     lookbackDays: Math.min(90, Math.max(1, Math.round(Number(input.lookbackDays || 14)))),
@@ -2170,15 +2322,23 @@ export function buildSettingsCreatePayload(uid, input, serverTimestampValue) {
     createdAt: serverTimestampValue,
     updatedAt: serverTimestampValue
   };
+  if (Array.isArray(input.plantSections)) {
+    payload.plantSections = sanitizePlantSectionsList(input.plantSections, { fallbackToDefaults: true });
+  }
+  return payload;
 }
 
 export function buildSettingsUpdatePayload(input, serverTimestampValue) {
-  return {
+  const payload = {
     seededOctober2026: input.seededOctober2026 !== false,
     lookbackDays: Math.min(90, Math.max(1, Math.round(Number(input.lookbackDays || 14)))),
     defaultSafetyBufferPct: Math.min(100, Math.max(0, Number(input.defaultSafetyBufferPct ?? 15))),
     updatedAt: serverTimestampValue
   };
+  if (Array.isArray(input.plantSections)) {
+    payload.plantSections = sanitizePlantSectionsList(input.plantSections, { fallbackToDefaults: true });
+  }
+  return payload;
 }
 
 export function buildBreadcrumbPayload(uid, input, serverTimestampValue) {
@@ -2252,7 +2412,9 @@ export function buildInviteRoleUpdatePayload(role, invitedByEmail, serverTimesta
   return payload;
 }
 
-export function parseBulkBatchRows(rawText, defaultSection = PLANT_SECTIONS[0]) {
+export function parseBulkBatchRows(rawText, defaultSection = PLANT_SECTIONS[0], plantSections = PLANT_SECTIONS) {
+  const list = sanitizePlantSectionsList(plantSections, { fallbackToDefaults: true });
+  const safeDefault = sanitizeSectionField(defaultSection, list[0] || PLANT_SECTIONS[0]);
   const lines = String(rawText || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const results = [];
   for (const line of lines) {
@@ -2265,10 +2427,11 @@ export function parseBulkBatchRows(rawText, defaultSection = PLANT_SECTIONS[0]) 
       date = trimmed[0];
       idx = 1;
     }
-    const maybeSection = trimmed[idx]?.toUpperCase();
-    let section = defaultSection;
-    if (PLANT_SECTIONS.includes(maybeSection)) {
-      section = maybeSection;
+    const maybeSection = sanitizePlantName(trimmed[idx]);
+    let section = safeDefault;
+    const matched = list.find((s) => s.toLowerCase() === maybeSection.toLowerCase());
+    if (matched) {
+      section = matched;
       idx += 1;
     }
     const productName = trimmed[idx] || "";
@@ -2282,23 +2445,41 @@ export function parseBulkBatchRows(rawText, defaultSection = PLANT_SECTIONS[0]) 
   return results;
 }
 
-export function resolvePlantSectionInput(value, fallback = PLANT_SECTIONS[0]) {
-  const clean = String(value || "").trim().toUpperCase();
-  if (!clean) return PLANT_SECTIONS.includes(fallback) ? fallback : PLANT_SECTIONS[0];
-  const exact = PLANT_SECTIONS.find((s) => s === clean);
+export function resolvePlantSectionInput(
+  value,
+  fallback = PLANT_SECTIONS[0],
+  plantSections = PLANT_SECTIONS,
+  { allowCustom = false } = {}
+) {
+  const list = sanitizePlantSectionsList(plantSections, { fallbackToDefaults: true });
+  const safeFallback = sanitizeSectionField(fallback, list[0] || PLANT_SECTIONS[0]);
+  const cleanRaw = sanitizePlantName(value);
+  const clean = cleanRaw.toUpperCase();
+  if (!clean) return safeFallback;
+  const exact = list.find((s) => s.toUpperCase() === clean);
   if (exact) return exact;
-  if (clean.includes("SAN ROQUE") || clean === "SR") return "SAN ROQUE";
-  if (clean.includes("PANDACAQUI") || clean === "PANDA") return "PANDACAQUI";
-  if (clean.includes("LA UNION") || clean.includes("QUAIL") || clean === "LU") return "LA UNION QUAIL FEEDS";
-  if (clean.includes("SELECTA") || clean === "SEL") return "SELECTA";
-  return PLANT_SECTIONS.includes(fallback) ? fallback : PLANT_SECTIONS[0];
+  if (clean.includes("SAN ROQUE") || clean === "SR") {
+    return list.find((s) => s.toUpperCase().includes("SAN ROQUE")) || "SAN ROQUE";
+  }
+  if (clean.includes("PANDACAQUI") || clean === "PANDA") {
+    return list.find((s) => s.toUpperCase().includes("PANDACAQUI")) || "PANDACAQUI";
+  }
+  if (clean.includes("LA UNION") || clean.includes("QUAIL") || clean === "LU") {
+    return list.find((s) => s.toUpperCase().includes("LA UNION") || s.toUpperCase().includes("QUAIL")) || "LA UNION QUAIL FEEDS";
+  }
+  if (clean.includes("SELECTA") || clean === "SEL") {
+    return list.find((s) => s.toUpperCase().includes("SELECTA")) || "SELECTA";
+  }
+  if (allowCustom && cleanRaw && clean !== "ALL") return cleanRaw;
+  return safeFallback;
 }
 
-function isRecognizedPlantSection(value) {
-  const clean = String(value || "").trim().toUpperCase();
+function isRecognizedPlantSection(value, plantSections = PLANT_SECTIONS) {
+  const list = sanitizePlantSectionsList(plantSections, { fallbackToDefaults: true });
+  const clean = sanitizePlantName(value).toUpperCase();
   if (!clean) return false;
   return (
-    PLANT_SECTIONS.includes(clean) ||
+    list.some((s) => s.toUpperCase() === clean) ||
     clean.includes("SAN ROQUE") ||
     clean.includes("PANDACAQUI") ||
     clean.includes("LA UNION") ||
@@ -2509,6 +2690,7 @@ function normalizeCsvHeader(cell) {
 
 export function parseBulkSkuCsv(rawText, options = {}) {
   const {
+    plantSections = PLANT_SECTIONS,
     defaultSection = PLANT_SECTIONS[0],
     defaultBagWeightKg = 25,
     defaultSafetyBufferPct = 15,
@@ -2517,7 +2699,8 @@ export function parseBulkSkuCsv(rawText, options = {}) {
     existingSkus = []
   } = options;
 
-  const fallbackSection = PLANT_SECTIONS.includes(defaultSection) ? defaultSection : PLANT_SECTIONS[0];
+  const validPlants = sanitizePlantSectionsList(plantSections, { fallbackToDefaults: true });
+  const fallbackSection = sanitizeSectionField(defaultSection, validPlants[0] || PLANT_SECTIONS[0]);
   const fallbackBagWt = Math.max(0.1, Number(defaultBagWeightKg || 25) || 25);
   const fallbackBuffer = Math.min(200, Math.max(0, Number(defaultSafetyBufferPct ?? 15)));
   const fallbackRecovery = Math.min(120, Math.max(1, Number(defaultTargetRecoveryPct ?? 99.5)));
@@ -2592,7 +2775,7 @@ export function parseBulkSkuCsv(rawText, options = {}) {
     } else {
       rawName = cells[0] || "";
       let col = 1;
-      if (cells[col] !== undefined && isRecognizedPlantSection(cells[col])) {
+      if (cells[col] !== undefined && isRecognizedPlantSection(cells[col], validPlants)) {
         rawSection = cells[col];
         col += 1;
       }
@@ -2636,7 +2819,9 @@ export function parseBulkSkuCsv(rawText, options = {}) {
     }
 
     const section = rawSection
-      ? resolvePlantSectionInput(rawSection, fallbackSection)
+      ? resolvePlantSectionInput(rawSection, fallbackSection, validPlants, {
+          allowCustom: hasHeader && headerIndex.section >= 0
+        })
       : fallbackSection;
 
     const standardBagWeightKg = rawBagWt !== null ? rawBagWt : fallbackBagWt;
@@ -2872,20 +3057,23 @@ export function displayProductNameForSection(productName, sectionName) {
   return name;
 }
 
-export function orderedSectionsForNames(sectionNames = []) {
+export function orderedSectionsForNames(sectionNames = [], preferredOrder = PLANT_SECTIONS) {
   const names = Array.from(sectionNames || []).filter(Boolean);
-  const inCanonical = PLANT_SECTIONS.filter((label) =>
+  const canonical = sanitizePlantSectionsList(preferredOrder, { fallbackToDefaults: true });
+  const inCanonical = canonical.filter((label) =>
     names.some((n) => String(n).toLowerCase() === label.toLowerCase())
   );
   const extras = [];
   for (const n of names) {
-    const isCanonical = PLANT_SECTIONS.some((label) => label.toLowerCase() === String(n).toLowerCase());
-    if (!isCanonical && !extras.includes(n)) extras.push(n);
+    const clean = sanitizePlantName(n);
+    if (!clean) continue;
+    const isCanonical = canonical.some((label) => label.toLowerCase() === clean.toLowerCase());
+    if (!isCanonical && !extras.some((x) => x.toLowerCase() === clean.toLowerCase())) extras.push(clean);
   }
   return [...inCanonical, ...extras];
 }
 
-export function availablePlantSections(report) {
+export function availablePlantSections(report, preferredOrder = PLANT_SECTIONS) {
   if (!report) return [];
   const productRows = Array.isArray(report.productRows) && report.productRows.length
     ? report.productRows
@@ -2893,19 +3081,19 @@ export function availablePlantSections(report) {
   const sections = productRows.length
     ? productRows.map((r) => r.section)
     : (report.sectionSummaries || []).map((s) => s.section);
-  return orderedSectionsForNames(sections);
+  return orderedSectionsForNames(sections, preferredOrder);
 }
 
-export function availableDailyLogSections(dayLog, sectionFilter = "ALL") {
+export function availableDailyLogSections(dayLog, sectionFilter = "ALL", preferredOrder = PLANT_SECTIONS) {
   if (!dayLog) return [];
   const filtered = (dayLog.skuRows || []).filter(
     (r) => sectionFilter === "ALL" || r.sku?.section === sectionFilter
   );
-  return orderedSectionsForNames(filtered.map((r) => r.sku?.section));
+  return orderedSectionsForNames(filtered.map((r) => r.sku?.section), preferredOrder);
 }
 
-export function availableSummarySections(summaries = []) {
-  return orderedSectionsForNames((summaries || []).map((s) => s.sku?.section));
+export function availableSummarySections(summaries = [], preferredOrder = PLANT_SECTIONS) {
+  return orderedSectionsForNames((summaries || []).map((s) => s.sku?.section), preferredOrder);
 }
 
 export const SNAPSHOT_ALL_BRANCH_KEY = "ALL";
@@ -2929,15 +3117,17 @@ export const SNAPSHOT_TAB_OPTIONS = [
 const SNAPSHOT_TAB_ORDER = SNAPSHOT_TAB_OPTIONS.map((t) => t.id);
 const SNAPSHOT_TAB_META_BY_ID = new Map(SNAPSHOT_TAB_OPTIONS.map((t) => [t.id, t]));
 
-export function normalizeSnapshotBranchKey(branch = SNAPSHOT_ALL_BRANCH_KEY) {
-  const raw = String(branch || "").trim();
+export function normalizeSnapshotBranchKey(branch = SNAPSHOT_ALL_BRANCH_KEY, plantSections = PLANT_SECTIONS) {
+  const raw = sanitizePlantName(branch);
   if (!raw || raw.toUpperCase() === SNAPSHOT_ALL_BRANCH_KEY) return SNAPSHOT_ALL_BRANCH_KEY;
-  const canonical = PLANT_SECTIONS.find((sec) => sec.toLowerCase() === raw.toLowerCase());
+  const canonicalList = sanitizePlantSectionsList(plantSections, { fallbackToDefaults: true });
+  const canonical = canonicalList.find((sec) => sec.toLowerCase() === raw.toLowerCase());
   return canonical || raw;
 }
 
-export function getSnapshotBranchKeys(extraSections = []) {
-  return [SNAPSHOT_ALL_BRANCH_KEY, ...orderedSectionsForNames([...PLANT_SECTIONS, ...(extraSections || [])])];
+export function getSnapshotBranchKeys(extraSections = [], plantSections = PLANT_SECTIONS) {
+  const baseList = sanitizePlantSectionsList(plantSections, { fallbackToDefaults: true });
+  return [SNAPSHOT_ALL_BRANCH_KEY, ...orderedSectionsForNames([...baseList, ...(extraSections || [])], baseList)];
 }
 
 export function getDefaultSnapshotModulesForBranch(_branch = SNAPSHOT_ALL_BRANCH_KEY) {
@@ -2957,15 +3147,15 @@ export function normalizeSnapshotModulesList(modules, { allowEmpty = false } = {
   return ordered;
 }
 
-export function normalizeSnapshotBranchSelections(rawMap = {}, extraBranches = []) {
+export function normalizeSnapshotBranchSelections(rawMap = {}, extraBranches = [], plantSections = PLANT_SECTIONS) {
   const source = rawMap && typeof rawMap === "object" ? rawMap : {};
   const result = {};
-  const branchKeys = getSnapshotBranchKeys([...Object.keys(source), ...(extraBranches || [])]);
+  const branchKeys = getSnapshotBranchKeys([...Object.keys(source), ...(extraBranches || [])], plantSections);
 
   for (const key of branchKeys) {
-    const normalizedKey = normalizeSnapshotBranchKey(key);
+    const normalizedKey = normalizeSnapshotBranchKey(key, plantSections);
     const matchingKey = Object.keys(source).find(
-      (k) => normalizeSnapshotBranchKey(k).toLowerCase() === normalizedKey.toLowerCase()
+      (k) => normalizeSnapshotBranchKey(k, plantSections).toLowerCase() === normalizedKey.toLowerCase()
     );
     if (matchingKey !== undefined && Array.isArray(source[matchingKey])) {
       result[normalizedKey] = normalizeSnapshotModulesList(source[matchingKey], { allowEmpty: true });
@@ -2976,11 +3166,15 @@ export function normalizeSnapshotBranchSelections(rawMap = {}, extraBranches = [
   return result;
 }
 
-export function resolveSnapshotModulesForBranch(selectionsMap = {}, branch = SNAPSHOT_ALL_BRANCH_KEY) {
-  const key = normalizeSnapshotBranchKey(branch);
+export function resolveSnapshotModulesForBranch(
+  selectionsMap = {},
+  branch = SNAPSHOT_ALL_BRANCH_KEY,
+  plantSections = PLANT_SECTIONS
+) {
+  const key = normalizeSnapshotBranchKey(branch, plantSections);
   const source = selectionsMap && typeof selectionsMap === "object" ? selectionsMap : {};
   const matchingKey = Object.keys(source).find(
-    (k) => normalizeSnapshotBranchKey(k).toLowerCase() === key.toLowerCase()
+    (k) => normalizeSnapshotBranchKey(k, plantSections).toLowerCase() === key.toLowerCase()
   );
   if (matchingKey !== undefined && Array.isArray(source[matchingKey])) {
     return normalizeSnapshotModulesList(source[matchingKey], { allowEmpty: true });
@@ -3056,7 +3250,8 @@ export function buildMultiTabBranchSnapshotPayload({
   kpis = null,
   now = new Date()
 } = {}) {
-  const activeBranch = normalizeSnapshotBranchKey(selectedBranch);
+  const workspacePlants = resolveWorkspacePlants(state);
+  const activeBranch = normalizeSnapshotBranchKey(selectedBranch, workspacePlants);
   const cleanModules = normalizeSnapshotModulesList(selectedModules, { allowEmpty: true });
   const isAll = activeBranch === SNAPSHOT_ALL_BRANCH_KEY;
   const branchLower = activeBranch.toLowerCase();
@@ -4074,7 +4269,9 @@ function summarizeAgriBotState({
   dispatches = [],
   rawMaterials = [],
   boms = [],
-  reprocessItems = []
+  reprocessItems = [],
+  plantSettings = null,
+  plantSections = null
 }) {
   const safeSummaries = Array.isArray(summaries) ? summaries : [];
   const safeBatches = Array.isArray(batches) ? batches : [];
@@ -4084,6 +4281,17 @@ function summarizeAgriBotState({
   const safeRaw = Array.isArray(rawMaterials) ? rawMaterials : [];
   const safeBoms = Array.isArray(boms) ? boms : [];
   const safeReprocess = Array.isArray(reprocessItems) ? reprocessItems : [];
+  const activePlants = Array.isArray(plantSections) && plantSections.length
+    ? sanitizePlantSectionsList(plantSections, { fallbackToDefaults: true })
+    : resolveWorkspacePlants({
+        plantSettings,
+        skus: safeSummaries.map((s) => s?.sku).filter(Boolean),
+        batches: safeBatches,
+        schedules: safeSchedules,
+        boms: safeBoms,
+        dispatches: safeDispatches,
+        reprocessItems: safeReprocess
+      });
 
   const summaryByProduct = new Map();
   for (const s of safeSummaries) {
@@ -4102,18 +4310,19 @@ function summarizeAgriBotState({
     }
   }
 
-  const sectionStats = PLANT_SECTIONS.map((sec) => {
-    const secSums = safeSummaries.filter((s) => String(s.sku?.section || "").toUpperCase() === sec);
+  const sectionStats = activePlants.map((sec) => {
+    const secUpper = sec.toUpperCase();
+    const secSums = safeSummaries.filter((s) => String(s.sku?.section || "").toUpperCase() === secUpper);
     const availKg = secSums.reduce((sum, s) => sum + Math.max(0, Number(s.availableStockKg || 0)), 0);
     const availBags = secSums.reduce((sum, s) => sum + Math.max(0, Number(s.availableBags || 0)), 0);
     const openOrdKg = secSums.reduce((sum, s) => sum + Math.max(0, Number(s.openOrdersKg || 0)), 0);
     const criticalCount = secSums.filter((s) => s.status === "Critical").length;
-    const secBatches = safeBatches.filter((b) => String(b.section || "").toUpperCase() === sec);
+    const secBatches = safeBatches.filter((b) => String(b.section || "").toUpperCase() === secUpper);
     const expKg = secBatches.reduce((sum, b) => sum + Number(b.expectedWeightKg || 0), 0);
     const actKg = secBatches.reduce((sum, b) => sum + Number(b.actualRecoveredKg || 0), 0);
     const avgRec = expKg > 0 ? (actKg / expKg) * 100 : 100;
     const schedBags = activeSchedules
-      .filter((sc) => String(sc.section || "").toUpperCase() === sec)
+      .filter((sc) => String(sc.section || "").toUpperCase() === secUpper)
       .reduce((sum, sc) => sum + Number(sc.targetBags || 0), 0);
     return { section: sec, skuCount: secSums.length, criticalCount, availKg, availBags, openOrdKg, avgRec, schedBags };
   });
@@ -4157,7 +4366,7 @@ function summarizeAgriBotState({
         shortfallKg,
         shortfallBags,
         schedBags,
-        section: prodSum?.sku?.section || "SAN ROQUE",
+        section: prodSum?.sku?.section || activePlants[0] || PLANT_SECTIONS[0],
         lineRemarks: prodSum?.sku?.defaultRemarks || "MIXING/CONVEYOR"
       };
     })
@@ -4445,10 +4654,12 @@ export function answerLocalAgriBotQuestion(question, payload = {}) {
   );
 
   // Check if user asked about a specific Plant Section
-  const matchedSection = PLANT_SECTIONS.find((sec) => {
-    const sl = sec.toLowerCase();
-    return ql.includes(sl) || (sl.includes("la union") && ql.includes("quail"));
-  });
+  const matchedSection = snap.sectionStats
+    .map((x) => x.section)
+    .find((sec) => {
+      const sl = sec.toLowerCase();
+      return ql.includes(sl) || (sl.includes("la union") && ql.includes("quail"));
+    });
   if (matchedSection) {
     const secStat = snap.sectionStats.find((x) => x.section === matchedSection);
     const secCritical = snap.rankedUrgentSkus.filter((s) => s.sku.section === matchedSection);
@@ -4953,11 +5164,7 @@ export function buildGroupedScheduleSeedsFromOrders({ selectedOrders = [], skus 
     const targetKg = shortfallKg > 0 ? shortfallKg : Math.max(bagWeightKg, totalRemainingKg);
     const targetBags = Math.max(1, Math.ceil(targetKg / bagWeightKg));
 
-    const section = PLANT_SECTIONS.includes(sku?.section)
-      ? sku.section
-      : PLANT_SECTIONS.includes(group[0]?.section)
-      ? group[0].section
-      : PLANT_SECTIONS[0];
+    const section = sanitizeSectionField(sku?.section || group[0]?.section, PLANT_SECTIONS[0]);
     const lineRemarks = String(sku?.defaultRemarks || LINE_REMARKS_OPTIONS[0]).trim() || LINE_REMARKS_OPTIONS[0];
     const hasPriorityOrder = group.some((o) => Boolean(o.priority || o.rushOrder));
     const itemPriority = hasPriorityOrder || shortfallKg > 0 ? "Urgent" : "Order-Driven";
@@ -5009,11 +5216,8 @@ export function buildOrderBatchDispatchSeedRows({ selectedOrders = [], skus = []
     const remainingKg = Math.max(0, Number((totalKg - dispKg).toFixed(2)));
     const remainingBags = remainingKg > 0.01 ? Math.max(1, Math.ceil(remainingKg / bagWeightKg)) : 0;
     const bagsDispatched = Math.max(1, remainingBags || 1);
-    const sourcePlant = PLANT_SECTIONS.includes(ord.section)
-      ? ord.section
-      : PLANT_SECTIONS.includes(sku?.section)
-      ? sku.section
-      : "";
+    const rawOrdPlant = sanitizePlantName(ord.section || sku?.section);
+    const sourcePlant = rawOrdPlant && rawOrdPlant.toUpperCase() !== "ALL" ? rawOrdPlant : "";
     const drReference = cleanBase
       ? (activeOrders.length === 1 ? cleanBase : `${cleanBase}-${idx + 1}`).slice(0, 80)
       : "";

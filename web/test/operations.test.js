@@ -8,6 +8,7 @@ import {
   SELECTIVE_RESET_COLLECTION_OPTIONS,
   SNAPSHOT_ALL_BRANCH_KEY,
   SNAPSHOT_TAB_OPTIONS,
+  PLANT_SECTIONS,
   TOTAL_WORKSPACE_COLLECTIONS,
   WORKSPACE_ROLE_OPTIONS,
   answerLocalAgriBotQuestion,
@@ -18,6 +19,8 @@ import {
   buildLocalAgriBotInsight,
   buildMultiTabBranchSnapshotPayload,
   buildResetViewStateDefaults,
+  countRecordsUsingPlant,
+  getConfiguredWorkspacePlants,
   getDefaultSnapshotModulesForBranch,
   getSnapshotBranchKeys,
   getWorkspaceSyncErrorSummary,
@@ -57,6 +60,7 @@ import {
   buildReprocessCreatePayload,
   buildScheduleCreatePayload,
   buildSettingsCreatePayload,
+  buildSettingsUpdatePayload,
   buildSkuCreatePayload,
   buildSkuImportCsvTemplate,
   buildSkuImportTemplateHeadersTsv,
@@ -101,7 +105,10 @@ import {
   parseSpreadsheetXmlTable,
   resolvePlantSectionInput,
   resolveSnapshotModulesForBranch,
+  resolveWorkspacePlants,
   resolveWorkspaceSelection,
+  sanitizePlantName,
+  sanitizePlantSectionsList,
   summarizeSelectedOrders,
   summarizeSelectedSkus,
   validateSelectiveResetInput,
@@ -1935,6 +1942,167 @@ test("Premix Materials sector classification, supplier formatting, Feed BOM pool
   assert.ok(bomTable);
   assert.match(bomTable.rows[0].label, /Macro 98% \/ Micro 0% \/ Premix 2%/);
 });
+
+test("editable plants: configure, add, rename, delete, and propagate across payloads, reports, snapshots, CSV import, and AgriBot", async () => {
+  // Sanitization & fallback behavior
+  assert.equal(sanitizePlantName("  Malolos   South  "), "Malolos South");
+  assert.deepEqual(
+    sanitizePlantSectionsList(["  SAN ROQUE ", "san roque", "MALOLOS PLANT", ""]),
+    ["SAN ROQUE", "MALOLOS PLANT"]
+  );
+  assert.deepEqual(getConfiguredWorkspacePlants(null), PLANT_SECTIONS);
+
+  const customSettings = {
+    plantSections: ["SAN ROQUE", "MALOLOS PLANT"]
+  };
+  assert.deepEqual(getConfiguredWorkspacePlants(customSettings), ["SAN ROQUE", "MALOLOS PLANT"]);
+
+  // resolveWorkspacePlants merges configured plants + any unlisted legacy records
+  const resolved = resolveWorkspacePlants({
+    plantSettings: customSettings,
+    skus: [{ productName: "Feed A", section: "MALOLOS PLANT" }],
+    batches: [{ productName: "Feed B", section: "PANDI PLANT" }]
+  });
+  assert.deepEqual(resolved, ["SAN ROQUE", "MALOLOS PLANT", "PANDI PLANT"]);
+
+  // countRecordsUsingPlant tallies across all 6 plant-bearing collections
+  const usage = countRecordsUsingPlant("malolos plant", {
+    skus: [{ id: "s1", section: "MALOLOS PLANT" }],
+    batches: [{ id: "b1", section: "MALOLOS PLANT" }, { id: "b2", section: "SAN ROQUE" }],
+    schedules: [{ id: "sch1", section: "MALOLOS PLANT" }],
+    dispatches: [{ id: "d1", sourcePlant: "MALOLOS PLANT" }],
+    boms: [{ id: "bom1", section: "MALOLOS PLANT" }],
+    reprocessItems: [{ id: "r1", section: "MALOLOS PLANT" }]
+  });
+  assert.equal(usage.skus, 1);
+  assert.equal(usage.batches, 1);
+  assert.equal(usage.schedules, 1);
+  assert.equal(usage.dispatches, 1);
+  assert.equal(usage.boms, 1);
+  assert.equal(usage.reprocessItems, 1);
+  assert.equal(usage.total, 6);
+
+  // Settings create/update payloads preserve plantSections only when provided
+  const settingsWithoutPlants = buildSettingsCreatePayload("uid_1", { lookbackDays: 14, defaultSafetyBufferPct: 15 }, "TS");
+  assert.equal("plantSections" in settingsWithoutPlants, false);
+  const settingsWithPlants = buildSettingsUpdatePayload(
+    { lookbackDays: 14, defaultSafetyBufferPct: 15, plantSections: ["SAN ROQUE", "MALOLOS PLANT"] },
+    "TS"
+  );
+  assert.deepEqual(settingsWithPlants.plantSections, ["SAN ROQUE", "MALOLOS PLANT"]);
+
+  // Entity payloads accept custom / renamed plants instead of coercing to SAN ROQUE
+  const skuPayload = buildSkuCreatePayload("uid_1", { productName: "Grower Pellet", section: "MALOLOS PLANT" }, "TS");
+  assert.equal(skuPayload.section, "MALOLOS PLANT");
+  const skuUpd = buildSkuUpdatePayload({ productName: "Grower Pellet", section: "MALOLOS NORTH" }, "TS");
+  assert.equal(skuUpd.section, "MALOLOS NORTH");
+  const dispPayload = buildDispatchCreatePayload(
+    "uid_1",
+    { date: "2026-12-17", productName: "Grower Pellet", bagsDispatched: 10, bagWeightKg: 50, drReference: "DR-1", customer: "Farm", sourcePlant: "MALOLOS PLANT" },
+    "TS"
+  );
+  assert.equal(dispPayload.sourcePlant, "MALOLOS PLANT");
+  const batPayload = buildBatchCreatePayload(
+    "uid_1",
+    { date: "2026-12-17", section: "MALOLOS PLANT", productName: "Grower Pellet", bagsProduced: 10, bagWeightKg: 50, actualRecoveredKg: 495 },
+    "TS"
+  );
+  assert.equal(batPayload.section, "MALOLOS PLANT");
+  const schPayload = buildScheduleCreatePayload(
+    "uid_1",
+    { scheduledDate: "2026-12-17", section: "MALOLOS PLANT", productName: "Grower Pellet", targetBags: 20, bagWeightKg: 50 },
+    "TS"
+  );
+  assert.equal(schPayload.section, "MALOLOS PLANT");
+  const bomPayload = buildBomCreatePayload(
+    "uid_1",
+    { productName: "Grower Pellet", section: "MALOLOS PLANT", lines: [{ materialName: "Corn", inclusionPct: 100 }] },
+    "TS"
+  );
+  assert.equal(bomPayload.section, "MALOLOS PLANT");
+  const repPayload = buildReprocessCreatePayload(
+    "uid_1",
+    { productName: "Grower Pellet", section: "MALOLOS PLANT", returnedDate: "2026-12-17", returnedBags: 2, bagWeightKg: 50, returnReason: "Damaged Bag" },
+    "TS"
+  );
+  assert.equal(repPayload.section, "MALOLOS PLANT");
+
+  // CSV SKU importer resolves custom plant names
+  const csvResult = parseBulkSkuCsv(
+    "Product Name,Plant Section,Opening Stock (kg),Bag Weight (kg)\nCustom Feed A,MALOLOS PLANT,500,50",
+    { existingSkus: [], plantSections: ["SAN ROQUE", "MALOLOS PLANT"] }
+  );
+  assert.equal(csvResult.errors.length, 0);
+  assert.equal(csvResult.rows.length, 1);
+  assert.equal(csvResult.rows[0].section, "MALOLOS PLANT");
+
+  // Plant report & snapshot branch keys reflect configured custom plants
+  const report = buildPlantReport({
+    startDate: "2026-12-17",
+    endDate: "2026-12-17",
+    sectionFilter: "ALL",
+    skus: [{ id: "s1", productName: "Grower Pellet", section: "MALOLOS PLANT", standardBagWeightKg: 50 }],
+    batches: [{ id: "b1", date: "2026-12-17", section: "MALOLOS PLANT", productName: "Grower Pellet", bagsProduced: 20, bagWeightKg: 50, expectedWeightKg: 1000, actualRecoveredKg: 990 }],
+    dispatches: [],
+    orders: [],
+    schedules: [],
+    summaries: [],
+    plantSections: ["SAN ROQUE", "MALOLOS PLANT"]
+  });
+  assert.deepEqual(
+    report.sectionSummaries.map((s) => s.section),
+    ["SAN ROQUE", "MALOLOS PLANT"]
+  );
+  assert.equal(report.sectionSummaries[1].totalRecoveredKg, 990);
+
+  const branchKeys = getSnapshotBranchKeys(["MALOLOS PLANT"], ["SAN ROQUE", "MALOLOS PLANT"]);
+  assert.deepEqual(branchKeys, ["ALL", "SAN ROQUE", "MALOLOS PLANT"]);
+
+  // AgriBot local Q&A recognizes configured custom plants
+  const botPayload = {
+    kpis: { totalStockKg: 500, totalBatches: 1, avgRecoveryPct: 99 },
+    summaries: [
+      {
+        sku: { productName: "Grower Pellet", section: "MALOLOS PLANT", standardBagWeightKg: 50 },
+        availableStockKg: 500,
+        availableBags: 10,
+        status: "HEALTHY"
+      }
+    ],
+    batches: [{ productName: "Grower Pellet", section: "MALOLOS PLANT", bagsProduced: 10, actualRecoveredKg: 500, expectedWeightKg: 500, date: "2026-12-17" }],
+    schedules: [],
+    orders: [],
+    dispatches: [],
+    rawMaterials: [],
+    plantSections: ["SAN ROQUE", "MALOLOS PLANT"]
+  };
+  const botSectionReply = answerLocalAgriBotQuestion("How is MALOLOS PLANT doing?", botPayload);
+  assert.match(botSectionReply, /MALOLOS PLANT Section Summary/);
+  const botOverviewReply = answerLocalAgriBotQuestion("Give me today's overview", botPayload);
+  assert.match(botOverviewReply, /SAN ROQUE/);
+  assert.match(botOverviewReply, /MALOLOS PLANT/);
+
+  // Custom plant invite generation & matching round-trip
+  const customPass = await generatePendingInvitePass({
+    ownerId: "owner_77",
+    ownerEmail: "owner@10kfeeds.ph",
+    inviterEmail: "owner@10kfeeds.ph",
+    memberEmail: "op@10kfeeds.ph",
+    plantSection: "MALOLOS PLANT",
+    plantSections: ["SAN ROQUE", "MALOLOS PLANT"],
+    role: "Operator",
+    timestampValue: "TS"
+  });
+  assert.equal(customPass.plantSection, "MALOLOS PLANT");
+  assert.equal(customPass.workspaceName, "Bulacan Plant • MALOLOS PLANT");
+  const matchedInvite = findMatchingInviteByCodeOrLink(
+    [{ id: customPass.inviteId, workspaceOwnerId: "owner_77", workspaceName: customPass.workspaceName }],
+    customPass.inviteCode,
+    ["SAN ROQUE", "MALOLOS PLANT"]
+  );
+  assert.equal(matchedInvite?.plantSection, "MALOLOS PLANT");
+});
+
 
 
 

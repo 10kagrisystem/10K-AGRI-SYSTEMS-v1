@@ -65,7 +65,7 @@ service cloud.firestore {
     }
 
     function isValidSection(section) {
-      return section in ['SAN ROQUE', 'PANDACAQUI', 'LA UNION QUAIL FEEDS', 'SELECTA'];
+      return section is string && section.size() >= 1 && section.size() <= 80;
     }
 
     function isValidDateStr(dateStr) {
@@ -165,7 +165,8 @@ service cloud.firestore {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.seededOctober2026 is bool &&
              data.lookbackDays is int && data.lookbackDays >= 1 && data.lookbackDays <= 90 &&
-             data.defaultSafetyBufferPct is number && data.defaultSafetyBufferPct >= 0 && data.defaultSafetyBufferPct <= 100;
+             data.defaultSafetyBufferPct is number && data.defaultSafetyBufferPct >= 0 && data.defaultSafetyBufferPct <= 100 &&
+             (!('plantSections' in data) || (data.plantSections is list && data.plantSections.size() >= 1 && data.plantSections.size() <= 40));
     }
 
     function isValidCustomer(data) {
@@ -508,13 +509,16 @@ service cloud.firestore {
                        isValidScheduleRun(incoming());
       allow update: if canWriteOperations(userId) && isValidId(scheduleId) &&
                        isValidScheduleRun(incoming()) &&
-                       existing().status in ['Scheduled', 'In Progress'] &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        (
-                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
-                         incoming().diff(existing()).affectedKeys().hasOnly(['scheduledDate', 'targetBags', 'bagWeightKg', 'expectedWeightKg', 'lineRemarks', 'priority', 'status', 'linkedOrderId', 'linkedOrderCode', 'linkedOrderIds', 'linkedOrderCodes', 'updatedAt'])
+                         (isWorkspaceAdmin(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['section', 'updatedAt'])) ||
+                         (existing().status in ['Scheduled', 'In Progress'] &&
+                          (
+                            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+                            incoming().diff(existing()).affectedKeys().hasOnly(['scheduledDate', 'section', 'targetBags', 'bagWeightKg', 'expectedWeightKg', 'lineRemarks', 'priority', 'status', 'linkedOrderId', 'linkedOrderCode', 'linkedOrderIds', 'linkedOrderCodes', 'updatedAt'])
+                          ))
                        );
     }
 
@@ -525,7 +529,7 @@ service cloud.firestore {
       allow create: if isWorkspaceAdmin(userId) && isValidId(settingId) &&
                        incoming().userId == userId &&
                        incoming().keys().hasAll(['userId', 'seededOctober2026', 'lookbackDays', 'defaultSafetyBufferPct', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'seededOctober2026', 'lookbackDays', 'defaultSafetyBufferPct', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'seededOctober2026', 'lookbackDays', 'defaultSafetyBufferPct', 'plantSections', 'createdAt', 'updatedAt']) &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        isValidSettings(incoming());
@@ -534,7 +538,7 @@ service cloud.firestore {
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['seededOctober2026', 'lookbackDays', 'defaultSafetyBufferPct', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['seededOctober2026', 'lookbackDays', 'defaultSafetyBufferPct', 'plantSections', 'updatedAt']);
     }
 
     match /users/{userId}/customers/{customerId} {

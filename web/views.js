@@ -27,11 +27,12 @@ import {
   normalizeSnapshotBranchKey,
   resolveRole,
   resolveSnapshotModulesForBranch,
+  resolveWorkspacePlants,
   resolvedDispatchStatus,
   summarizeSelectedOrders,
   summarizeSelectedSkus,
   todayIsoDate
-} from "./operations.js?v=20261217a";
+} from "./operations.js?v=20261217b";
 
 function buildProductSectionMap(skus = []) {
   const map = new Map();
@@ -195,8 +196,9 @@ export function renderSummaryTab(state, summaries, kpis) {
       matchesPlantFilter(r.section, r.productName, productSectionMap, secFilter)
   );
 
-  const sectionCards = PLANT_SECTIONS.map((sec) => {
-    const secSkus = summaries.filter((s) => s.sku.section === sec);
+  const workspacePlants = resolveWorkspacePlants(state);
+  const sectionCards = workspacePlants.map((sec) => {
+    const secSkus = summaries.filter((s) => String(s.sku?.section || "").toLowerCase() === sec.toLowerCase());
     const availKg = secSkus.reduce((sum, s) => sum + Math.max(0, s.availableStockKg), 0);
     const crit = secSkus.filter((s) => s.status === "Critical").length;
     const isActive = secFilter === sec;
@@ -218,7 +220,7 @@ export function renderSummaryTab(state, summaries, kpis) {
         ? `<div class="banner no-print">
             <div>
               <strong>Plant View: ${escapeHtml(secFilter)}</strong>
-              <div style="font-size:12px; color:var(--muted);">KPIs, watchlist, orders &amp; alerts below are filtered to ${escapeHtml(secFilter)}. Click another plant card or reset to view all 4 plants.</div>
+              <div style="font-size:12px; color:var(--muted);">KPIs, watchlist, orders &amp; alerts below are filtered to ${escapeHtml(secFilter)}. Click another plant card or reset to view all ${workspacePlants.length} plants.</div>
             </div>
             <button id="summary-all-plants-btn" type="button" class="btn btn-sm">All Plants</button>
           </div>`
@@ -334,11 +336,12 @@ export function renderSummaryTab(state, summaries, kpis) {
 }
 
 export function renderFinishedGoodsSnapshotView(state, summaries, kpis = null) {
-  const activePlant = normalizeSnapshotBranchKey(state.sectionFilter || SNAPSHOT_ALL_BRANCH_KEY);
-  const summarySections = availableSummarySections(summaries);
-  const branchKeys = getSnapshotBranchKeys(summarySections);
+  const workspacePlants = resolveWorkspacePlants(state);
+  const activePlant = normalizeSnapshotBranchKey(state.sectionFilter || SNAPSHOT_ALL_BRANCH_KEY, workspacePlants);
+  const summarySections = availableSummarySections(summaries, workspacePlants);
+  const branchKeys = getSnapshotBranchKeys(summarySections, workspacePlants);
   const selectionsMap = state.snapshotBranchSelections || {};
-  const activeModules = resolveSnapshotModulesForBranch(selectionsMap, activePlant);
+  const activeModules = resolveSnapshotModulesForBranch(selectionsMap, activePlant, workspacePlants);
   const activeSet = new Set(activeModules);
 
   const previewPayload = buildMultiTabBranchSnapshotPayload({
@@ -484,8 +487,9 @@ export function renderInventoryTab(state, summaries, activeRole) {
           <label>Plant:</label>
           <select id="inv-section-filter">
             <option value="ALL" ${state.sectionFilter === "ALL" ? "selected" : ""}>All Plants</option>
-            ${PLANT_SECTIONS.map((s) => `<option value="${s}" ${state.sectionFilter === s ? "selected" : ""}>${s}</option>`).join("")}
+            ${resolveWorkspacePlants(state).map((s) => `<option value="${escapeHtml(s)}" ${state.sectionFilter === s ? "selected" : ""}>${escapeHtml(s)}</option>`).join("")}
           </select>
+          ${activeRole.canEditSettings ? `<button id="inv-manage-plants-btn" type="button" class="btn btn-sm" title="Add, rename, or delete plants">Edit Plants</button>` : ""}
         </div>
         <div class="sim-group">
           <label>Health:</label>
@@ -1036,9 +1040,10 @@ export function renderRecoveryTab(state, activeRole) {
   }
 
   if (sub === "monitor") {
-    const sectionsToShow = secFilter === "ALL" ? PLANT_SECTIONS : PLANT_SECTIONS.filter((sec) => sec === secFilter);
+    const workspacePlants = resolveWorkspacePlants(state);
+    const sectionsToShow = secFilter === "ALL" ? workspacePlants : workspacePlants.filter((sec) => sec === secFilter);
     const sectionRows = sectionsToShow.map((sec) => {
-      const sb = state.batches.filter((b) => b.section === sec);
+      const sb = state.batches.filter((b) => String(b.section || "").toLowerCase() === sec.toLowerCase());
       const exp = sb.reduce((s, b) => s + Number(b.expectedWeightKg || 0), 0);
       const rec = sb.reduce((s, b) => s + Number(b.actualRecoveredKg || 0), 0);
       const pct = exp > 0 ? (rec / exp) * 100 : 100;
@@ -1348,7 +1353,7 @@ export function renderBomTab(state, activeRole) {
           <label for="bom-section-filter">Plant:</label>
           <select id="bom-section-filter">
             <option value="ALL" ${secFilter === "ALL" ? "selected" : ""}>All Plants</option>
-            ${PLANT_SECTIONS.map((s) => `<option value="${s}" ${secFilter === s ? "selected" : ""}>${s}</option>`).join("")}
+            ${resolveWorkspacePlants(state).map((s) => `<option value="${escapeHtml(s)}" ${secFilter === s ? "selected" : ""}>${escapeHtml(s)}</option>`).join("")}
           </select>
         </div>
         <div class="sim-group">
@@ -1612,11 +1617,13 @@ export function renderCustomersTab(state, activeRole) {
 }
 
 export function renderReportsTab(state, summaries, activeRole) {
+  const workspacePlants = resolveWorkspacePlants(state);
   const report = buildPlantReport({
     startDate: state.reportStartDate,
     endDate: state.reportEndDate,
     sectionFilter: state.reportSectionFilter,
     includedSections: state.reportIncludedSections,
+    plantSections: workspacePlants,
     skus: state.skus,
     batches: state.batches,
     dispatches: state.dispatches,
@@ -1918,7 +1925,7 @@ export function renderReportsTab(state, summaries, activeRole) {
           <label>Plant:</label>
           <select id="report-section-select">
             <option value="ALL" ${state.reportSectionFilter === "ALL" ? "selected" : ""}>All Plants</option>
-            ${PLANT_SECTIONS.map((s) => `<option value="${s}" ${state.reportSectionFilter === s ? "selected" : ""}>${s}</option>`).join("")}
+            ${workspacePlants.map((s) => `<option value="${escapeHtml(s)}" ${state.reportSectionFilter === s ? "selected" : ""}>${escapeHtml(s)}</option>`).join("")}
           </select>
         </div>
         <button id="report-today-btn" type="button" class="btn btn-sm">Today Only</button>
@@ -2101,7 +2108,7 @@ export function renderDailyLogTab(state, activeRole) {
       <div class="chip-row no-print">
         <span style="font-size:12px; font-weight:700; color:var(--muted);">Plant Section:</span>
         <button type="button" class="chip ${sectionFilter === "ALL" ? "active" : ""}" data-daily-section="ALL">All Sections</button>
-        ${PLANT_SECTIONS.map((s) => `<button type="button" class="chip ${sectionFilter === s ? "active" : ""}" data-daily-section="${s}">${s}</button>`).join("")}
+        ${resolveWorkspacePlants(state).map((s) => `<button type="button" class="chip ${sectionFilter === s ? "active" : ""}" data-daily-section="${escapeHtml(s)}">${escapeHtml(s)}</button>`).join("")}
         <span style="margin-left:auto; display:inline-flex; gap:6px;">
           ${["all", "inventory", "orders"]
             .map(
@@ -2783,7 +2790,8 @@ export function renderTeamTab(state, activeRole, {
       const adminWorkspaces = availableWorkspaces.filter((w) => resolveRole(w.role).canManageTeam);
       const canShareSys = typeof navigator !== "undefined" && typeof navigator.share === "function";
       const gen = state.generatedPendingInvite;
-      const defaultPlant = normalizePlantSectionTarget(state.sectionFilter || "ALL");
+      const workspacePlants = resolveWorkspacePlants(state);
+      const defaultPlant = normalizePlantSectionTarget(state.sectionFilter || "ALL", workspacePlants);
 
       const generatorHtml = activeRole.canManageTeam
         ? `
@@ -2816,7 +2824,7 @@ export function renderTeamTab(state, activeRole, {
                 <label>Plant Scope</label>
                 <select id="pending-gen-plant" name="plantSection">
                   <option value="ALL" ${defaultPlant === "ALL" ? "selected" : ""}>All Plants (Bulacan Plant)</option>
-                  ${PLANT_SECTIONS.map(
+                  ${workspacePlants.map(
                     (sec) => `<option value="${escapeHtml(sec)}" ${defaultPlant === sec ? "selected" : ""}>${escapeHtml(sec)}</option>`
                   ).join("")}
                 </select>
