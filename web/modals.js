@@ -1,6 +1,7 @@
 import {
   FEED_MATERIAL_CATALOG,
   LINE_REMARKS_OPTIONS,
+  MATERIAL_SECTOR_OPTIONS,
   PLANT_SECTIONS,
   RAW_CATEGORIES,
   REPROCESS_STATUSES,
@@ -22,18 +23,19 @@ import {
   findMatchingExistingSku,
   formatBags,
   formatKg,
+  formatSupplierTagForSector,
   inferMaterialSector,
   inferMovementTag,
   parseBulkSkuCsv,
   todayIsoDate,
   validateSelectiveResetInput
-} from "./operations.js?v=20261215a";
+} from "./operations.js?v=20261217a";
 import {
   canvasToBlob,
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261215a";
+} from "./snapshot.js?v=20261217a";
 
 export function escapeAttr(value) {
   return String(value ?? "")
@@ -2568,35 +2570,63 @@ export function openBulkBatchModal(actions) {
   );
 }
 
-export function openRawMaterialModal(existingMat, actions) {
+export function openRawMaterialModal(existingMat, actions, opts = {}) {
   const isEdit = Boolean(existingMat);
+  const requestedSector = opts?.defaultSector || "MACRO";
+  const initialSector = existingMat
+    ? inferMaterialSector(existingMat).id
+    : MATERIAL_SECTOR_OPTIONS.some((s) => s.id === requestedSector)
+      ? requestedSector
+      : "MACRO";
+  const defaultCategoryForSector =
+    initialSector === "PREMIX" || initialSector.startsWith("MICRO_")
+      ? "Premix & Additives"
+      : RAW_CATEGORIES[0];
   const m = existingMat || {
     name: "",
-    category: RAW_CATEGORIES[0],
-    currentStockKg: 1000,
-    reorderThresholdKg: 300,
-    usageSharePct: 10,
+    category: defaultCategoryForSector,
+    currentStockKg: initialSector === "PREMIX" ? 200 : 1000,
+    reorderThresholdKg: initialSector === "PREMIX" ? 50 : 300,
+    usageSharePct: initialSector === "PREMIX" ? 1 : 10,
     leadTimeDays: 3,
     safetyDays: 2,
-    supplierName: "Macro Grain Supply",
+    supplierName: formatSupplierTagForSector(initialSector, ""),
     alertsEnabled: true,
     lastRestockedDate: todayIsoDate()
   };
 
   openModal(
-    isEdit ? `Edit Raw Material • ${m.name}` : "Add Raw Material",
+    isEdit
+      ? `Edit Raw Material • ${m.name}`
+      : initialSector === "PREMIX"
+        ? "Add Premix Material"
+        : "Add Raw Material",
     `
       <form id="raw-form" class="form-grid">
         <div class="form-row-2">
           <div class="form-field">
             <label>Material Name</label>
-            <input name="name" value="${escapeAttr(m.name)}" placeholder="e.g., Whole Yellow Corn" required />
+            <input name="name" value="${escapeAttr(m.name)}" placeholder="${initialSector === "PREMIX" ? "e.g., Swine Grower Premix" : "e.g., Whole Yellow Corn"}" required />
           </div>
+          <div class="form-field">
+            <label>Material Group / Sector</label>
+            <select name="materialSector" id="raw-sector-select">
+              ${MATERIAL_SECTOR_OPTIONS.map(
+                (s) => `<option value="${escapeAttr(s.id)}" ${s.id === initialSector ? "selected" : ""}>${escapeAttr(s.label)}</option>`
+              ).join("")}
+            </select>
+          </div>
+        </div>
+        <div class="form-row-2">
           <div class="form-field">
             <label>Category</label>
             <select name="category">
               ${RAW_CATEGORIES.map((c) => `<option value="${escapeAttr(c)}" ${c === m.category ? "selected" : ""}>${escapeAttr(c)}</option>`).join("")}
             </select>
+          </div>
+          <div class="form-field">
+            <label>Sector / Supplier Tag</label>
+            <input name="supplierName" value="${escapeAttr(m.supplierName || "")}" placeholder="e.g., Premix Materials or Micro • Fast Moving" />
           </div>
         </div>
         <div class="form-row-2">
@@ -2625,26 +2655,34 @@ export function openRawMaterialModal(existingMat, actions) {
             <input name="safetyDays" type="number" min="0" max="30" value="${escapeAttr(m.safetyDays)}" required />
           </div>
           <div class="form-field">
-            <label>Sector / Supplier Tag</label>
-            <input name="supplierName" value="${escapeAttr(m.supplierName || "")}" placeholder="e.g., Micro • Fast Moving" />
-          </div>
-        </div>
-        <div class="form-row-2">
-          <div class="form-field">
             <label>Last Restocked Date</label>
             <input name="lastRestockedDate" type="date" value="${escapeAttr(m.lastRestockedDate || todayIsoDate())}" />
           </div>
-          <div style="display:flex; align-items:end; padding-bottom:6px; font-size:13px;">
-            <label><input type="checkbox" name="alertsEnabled" ${m.alertsEnabled !== false ? "checked" : ""} /> Alerts Enabled</label>
-          </div>
         </div>
-        <button type="submit" class="btn btn-primary">${isEdit ? "Save Material Changes" : "Add Raw Material"}</button>
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+          <label style="font-size:13px;"><input type="checkbox" name="alertsEnabled" ${m.alertsEnabled !== false ? "checked" : ""} /> Alerts Enabled</label>
+        </div>
+        <button type="submit" class="btn btn-primary">${isEdit ? "Save Material Changes" : initialSector === "PREMIX" ? "Add Premix Material" : "Add Raw Material"}</button>
       </form>
     `,
     (root) => {
       const form = root.querySelector("#raw-form");
+      const sectorSel = form.materialSector;
+      if (sectorSel) {
+        sectorSel.onchange = () => {
+          const nextSec = sectorSel.value;
+          if (!isEdit && nextSec === "PREMIX") {
+            form.category.value = "Premix & Additives";
+          } else if (!isEdit && nextSec === "MACRO" && form.category.value === "Premix & Additives") {
+            form.category.value = RAW_CATEGORIES[0];
+          }
+          form.supplierName.value = formatSupplierTagForSector(nextSec, form.supplierName.value);
+        };
+      }
       form.onsubmit = async (e) => {
         e.preventDefault();
+        const selectedSector = form.materialSector?.value || initialSector;
+        const supplierTag = formatSupplierTagForSector(selectedSector, form.supplierName.value);
         await actions.saveRawMaterial(existingMat, {
           name: form.name.value,
           category: form.category.value,
@@ -2653,7 +2691,7 @@ export function openRawMaterialModal(existingMat, actions) {
           usageSharePct: form.usageSharePct.value,
           leadTimeDays: form.leadTimeDays.value,
           safetyDays: form.safetyDays.value,
-          supplierName: form.supplierName.value,
+          supplierName: supplierTag,
           alertsEnabled: form.alertsEnabled.checked,
           lastRestockedDate: form.lastRestockedDate.value
         });
@@ -2798,6 +2836,7 @@ export function openBomModal(state, existingBom, actions) {
             <div class="bom-toolbar-actions">
               <button id="bom-pick-materials-btn" type="button" class="btn btn-sm">Pick Materials (${initialPool.length})</button>
               <button id="bom-new-mat-btn" type="button" class="btn btn-sm">+ New Material</button>
+              <button id="bom-new-premix-btn" type="button" class="btn btn-sm">+ New Premix</button>
               <button id="bom-add-all-btn" type="button" class="btn btn-sm">+ Add All Materials (${initialPool.length})</button>
               <button id="bom-add-line-btn" type="button" class="btn btn-sm">+ Add Row</button>
               <button id="bom-balance-btn" type="button" class="btn btn-sm hidden">Scale to 100%</button>
@@ -2806,19 +2845,31 @@ export function openBomModal(state, existingBom, actions) {
 
           <div id="bom-new-mat-drawer" class="sku-csv-dropzone hidden" style="margin-top:8px; padding:10px 12px;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-              <strong style="font-size:12px;">Add New Raw Material (Saves to Inventory &amp; Future BOMs)</strong>
+              <strong style="font-size:12px;">Add New Raw / Premix Material (Saves to Inventory &amp; Future BOMs)</strong>
               <button id="bom-new-mat-close-btn" type="button" class="btn btn-sm">Hide</button>
             </div>
             <div class="form-row-2">
               <div class="form-field">
                 <label for="bom-nm-name">Material Name *</label>
-                <input id="bom-nm-name" type="text" placeholder="e.g., Fish Meal 60%" />
+                <input id="bom-nm-name" type="text" placeholder="e.g., Swine Grower Premix or Fish Meal 60%" />
               </div>
+              <div class="form-field">
+                <label for="bom-nm-sector">Material Group / Sector</label>
+                <select id="bom-nm-sector">
+                  ${MATERIAL_SECTOR_OPTIONS.map((s) => `<option value="${escapeAttr(s.id)}">${escapeAttr(s.label)}</option>`).join("")}
+                </select>
+              </div>
+            </div>
+            <div class="form-row-2">
               <div class="form-field">
                 <label for="bom-nm-cat">Category</label>
                 <select id="bom-nm-cat">
                   ${RAW_CATEGORIES.map((c) => `<option value="${escapeAttr(c)}">${escapeAttr(c)}</option>`).join("")}
                 </select>
+              </div>
+              <div class="form-field">
+                <label for="bom-nm-supplier">Supplier / Sector Note</label>
+                <input id="bom-nm-supplier" type="text" placeholder="e.g., Premix Materials or Micro • Fast Moving" />
               </div>
             </div>
             <div class="form-row-2">
@@ -2836,13 +2887,9 @@ export function openBomModal(state, existingBom, actions) {
                 <label for="bom-nm-reorder">Reorder Threshold (kg)</label>
                 <input id="bom-nm-reorder" type="number" step="1" min="0" value="200" />
               </div>
-              <div class="form-field">
-                <label for="bom-nm-supplier">Supplier / Sector Note</label>
-                <input id="bom-nm-supplier" type="text" placeholder="e.g., Macro or Micro • Fast Moving" />
+              <div style="display:flex; align-items:end; justify-content:flex-end;">
+                <button id="bom-new-mat-save-btn" type="button" class="btn btn-primary btn-sm">Save Material &amp; Add to BOM</button>
               </div>
-            </div>
-            <div style="display:flex; justify-content:flex-end; gap:8px;">
-              <button id="bom-new-mat-save-btn" type="button" class="btn btn-primary btn-sm">Save Material &amp; Add to BOM</button>
             </div>
           </div>
 
@@ -2884,17 +2931,47 @@ export function openBomModal(state, existingBom, actions) {
       const indicatorEl = root.querySelector("#bom-total-indicator");
       const pickBtn = root.querySelector("#bom-pick-materials-btn");
       const newMatBtn = root.querySelector("#bom-new-mat-btn");
+      const newPremixBtn = root.querySelector("#bom-new-premix-btn");
       const addAllBtn = root.querySelector("#bom-add-all-btn");
       const balanceBtn = root.querySelector("#bom-balance-btn");
 
       const newMatDrawer = root.querySelector("#bom-new-mat-drawer");
       const nmNameInp = root.querySelector("#bom-nm-name");
+      const nmSectorSel = root.querySelector("#bom-nm-sector");
       const nmCatSel = root.querySelector("#bom-nm-cat");
       const nmStockInp = root.querySelector("#bom-nm-stock");
       const nmPctInp = root.querySelector("#bom-nm-pct");
       const nmReorderInp = root.querySelector("#bom-nm-reorder");
       const nmSupplierInp = root.querySelector("#bom-nm-supplier");
       const nmSaveBtn = root.querySelector("#bom-new-mat-save-btn");
+
+      const openNewMaterialDrawer = (presetSector = null) => {
+        if (presetSector && nmSectorSel) {
+          nmSectorSel.value = presetSector;
+          if (presetSector === "PREMIX") {
+            nmCatSel.value = "Premix & Additives";
+            if (!nmSupplierInp.value.trim()) nmSupplierInp.value = "Premix Materials";
+            if (!nmPctInp.value || Number(nmPctInp.value) === 5) nmPctInp.value = "1";
+          } else if (presetSector === "MACRO" && nmCatSel.value === "Premix & Additives") {
+            nmCatSel.value = RAW_CATEGORIES[0];
+          }
+        }
+        newMatDrawer.classList.remove("hidden");
+        pickerDrawer.classList.add("hidden");
+        nmNameInp.focus();
+      };
+
+      if (nmSectorSel) {
+        nmSectorSel.onchange = () => {
+          const sec = nmSectorSel.value;
+          if (sec === "PREMIX") {
+            nmCatSel.value = "Premix & Additives";
+          } else if (sec === "MACRO" && nmCatSel.value === "Premix & Additives") {
+            nmCatSel.value = RAW_CATEGORIES[0];
+          }
+          nmSupplierInp.value = formatSupplierTagForSector(sec, nmSupplierInp.value);
+        };
+      }
 
       const pickerDrawer = root.querySelector("#bom-picker-drawer");
       const pickerChipsEl = root.querySelector("#bom-picker-chips");
@@ -2905,7 +2982,7 @@ export function openBomModal(state, existingBom, actions) {
       const pickerAddSelBtn = root.querySelector("#bom-picker-add-selected-btn");
       const pickerAddVisBtn = root.querySelector("#bom-picker-add-visible-btn");
 
-      let pickerSource = "all"; // all | added | catalog | macro | micro
+      let pickerSource = "all"; // all | added | catalog | macro | micro | premix
       let pickerQuery = "";
       const pickerSelectedLower = new Set();
       let activeMatSearchIdx = null;
@@ -2934,8 +3011,9 @@ export function openBomModal(state, existingBom, actions) {
           all: unifiedMaterials.length,
           added: unifiedMaterials.filter((m) => m.inInventory).length,
           catalog: unifiedMaterials.filter((m) => !m.inInventory).length,
-          macro: unifiedMaterials.filter((m) => !m.sector.isMicro).length,
-          micro: unifiedMaterials.filter((m) => m.sector.isMicro).length
+          macro: unifiedMaterials.filter((m) => !m.sector.isMicro && !m.sector.isPremix).length,
+          micro: unifiedMaterials.filter((m) => m.sector.isMicro).length,
+          premix: unifiedMaterials.filter((m) => m.sector.isPremix).length
         };
 
         pickerChipsEl.innerHTML = [
@@ -2943,7 +3021,8 @@ export function openBomModal(state, existingBom, actions) {
           ["added", `Existing / Added (${counts.added})`],
           ["catalog", `Catalog (${counts.catalog})`],
           ["macro", `Macro (${counts.macro})`],
-          ["micro", `Micro (${counts.micro})`]
+          ["micro", `Micro (${counts.micro})`],
+          ["premix", `Premix (${counts.premix})`]
         ]
           .map(
             ([id, label]) =>
@@ -2962,8 +3041,9 @@ export function openBomModal(state, existingBom, actions) {
         const filtered = unifiedMaterials.filter((m) => {
           if (pickerSource === "added" && !m.inInventory) return false;
           if (pickerSource === "catalog" && m.inInventory) return false;
-          if (pickerSource === "macro" && m.sector.isMicro) return false;
+          if (pickerSource === "macro" && (m.sector.isMicro || m.sector.isPremix)) return false;
           if (pickerSource === "micro" && !m.sector.isMicro) return false;
+          if (pickerSource === "premix" && !m.sector.isPremix) return false;
           if (!ql) return true;
           return (
             m.name.toLowerCase().includes(ql) ||
@@ -3008,7 +3088,20 @@ export function openBomModal(state, existingBom, actions) {
                 `;
               })
               .join("")
-          : `<div class="sku-search-empty">No materials match "${escapeAttr(pickerQuery)}". Click "+ New Material" above to create it.</div>`;
+          : `<div class="sku-search-empty">
+              ${
+                pickerSource === "premix" && !pickerQuery.trim()
+                  ? `No Premix Materials added yet.`
+                  : `No materials match "${escapeAttr(pickerQuery)}".`
+              }
+              <div style="margin-top:8px;">
+                <button type="button" class="btn btn-primary btn-sm" data-picker-new-premix="1">+ Add New ${pickerSource === "premix" ? "Premix " : ""}Material</button>
+              </div>
+            </div>`;
+
+        pickerListEl.querySelectorAll("[data-picker-new-premix]").forEach((btn) => {
+          btn.onclick = () => openNewMaterialDrawer(pickerSource === "premix" ? "PREMIX" : null);
+        });
 
         pickerListEl.querySelectorAll("[data-picker-chk]").forEach((chk) => {
           chk.onchange = () => {
@@ -3043,6 +3136,7 @@ export function openBomModal(state, existingBom, actions) {
         const seenNames = new Set();
         let macroCount = 0;
         let microCount = 0;
+        let premixCount = 0;
         let inventoryMatchedCount = 0;
         let catalogNewCount = 0;
         let totalInventoryStockKg = 0;
@@ -3053,7 +3147,8 @@ export function openBomModal(state, existingBom, actions) {
           const key = clean.toLowerCase();
           const meta = unifiedByLower.get(key);
           const sector = meta?.sector || inferMaterialSector({ name: clean, category: l.category, supplierName: l.notes });
-          if (sector.isMicro) microCount += 1;
+          if (sector.isPremix) premixCount += 1;
+          else if (sector.isMicro) microCount += 1;
           else macroCount += 1;
 
           if (key && !seenNames.has(key)) {
@@ -3093,7 +3188,7 @@ export function openBomModal(state, existingBom, actions) {
             <div class="bom-ind-cell">
               <span class="bom-ind-label">Added Materials</span>
               <strong>${draftLines.length} / ${unifiedMaterials.length}</strong>
-              <span class="bom-ind-sub">Macro ${macroCount} • Micro ${microCount}</span>
+              <span class="bom-ind-sub">Macro ${macroCount} • Micro ${microCount} • Premix ${premixCount}</span>
             </div>
             <div class="bom-ind-cell">
               <span class="bom-ind-label">Total Stock Value</span>
@@ -3436,8 +3531,9 @@ export function openBomModal(state, existingBom, actions) {
         unifiedMaterials.forEach((m) => {
           if (pickerSource === "added" && !m.inInventory) return;
           if (pickerSource === "catalog" && m.inInventory) return;
-          if (pickerSource === "macro" && m.sector.isMicro) return;
+          if (pickerSource === "macro" && (m.sector.isMicro || m.sector.isPremix)) return;
           if (pickerSource === "micro" && !m.sector.isMicro) return;
+          if (pickerSource === "premix" && !m.sector.isPremix) return;
           if (
             ql &&
             !m.name.toLowerCase().includes(ql) &&
@@ -3457,12 +3553,21 @@ export function openBomModal(state, existingBom, actions) {
       };
 
       newMatBtn.onclick = () => {
-        newMatDrawer.classList.toggle("hidden");
         if (!newMatDrawer.classList.contains("hidden")) {
-          pickerDrawer.classList.add("hidden");
-          nmNameInp.focus();
+          newMatDrawer.classList.add("hidden");
+        } else {
+          openNewMaterialDrawer("MACRO");
         }
       };
+      if (newPremixBtn) {
+        newPremixBtn.onclick = () => {
+          if (!newMatDrawer.classList.contains("hidden") && nmSectorSel?.value === "PREMIX") {
+            newMatDrawer.classList.add("hidden");
+          } else {
+            openNewMaterialDrawer("PREMIX");
+          }
+        };
+      }
       root.querySelector("#bom-new-mat-close-btn").onclick = () => {
         newMatDrawer.classList.add("hidden");
       };
@@ -3473,11 +3578,12 @@ export function openBomModal(state, existingBom, actions) {
           nmNameInp.focus();
           return;
         }
-        const category = nmCatSel.value || RAW_CATEGORIES[0];
+        const selectedSector = nmSectorSel?.value || "MACRO";
+        const category = nmCatSel.value || (selectedSector === "PREMIX" ? "Premix & Additives" : RAW_CATEGORIES[0]);
         const currentStockKg = Math.max(0, Number(nmStockInp.value || 0));
         const inclusionPct = Math.min(100, Math.max(0.01, Number(nmPctInp.value || 1)));
         const reorderThresholdKg = Math.max(0, Number(nmReorderInp.value || 0));
-        const supplierName = String(nmSupplierInp.value || "").trim();
+        const supplierName = formatSupplierTagForSector(selectedSector, nmSupplierInp.value);
 
         const existingMatch = (state.rawMaterials || []).find(
           (m) => String(m.name || "").trim().toLowerCase() === name.toLowerCase()
@@ -3493,7 +3599,7 @@ export function openBomModal(state, existingBom, actions) {
             usageSharePct: inclusionPct,
             leadTimeDays: 4,
             safetyDays: 2,
-            supplierName: supplierName || "Added via BOM",
+            supplierName,
             alertsEnabled: true
           });
           nmSaveBtn.disabled = false;

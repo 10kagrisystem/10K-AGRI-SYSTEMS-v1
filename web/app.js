@@ -119,12 +119,12 @@ import {
   resolvedDispatchStatus,
   summarizeSelectedOrders,
   todayIsoDate
-} from "./operations.js?v=20261215a";
+} from "./operations.js?v=20261217a";
 import {
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261215a";
+} from "./snapshot.js?v=20261217a";
 import {
   escapeHtml,
   formatNum,
@@ -144,7 +144,7 @@ import {
   renderScheduleTab,
   renderSummaryTab,
   renderTeamTab
-} from "./views.js?v=20261215a";
+} from "./views.js?v=20261217a";
 import {
   closeModal,
   openAdjustRawModal,
@@ -171,7 +171,7 @@ import {
   openSelectiveResetModal,
   openSkuModal,
   openSkuTemplateModal
-} from "./modals.js?v=20261215a";
+} from "./modals.js?v=20261217a";
 
 const firebaseApp = initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(firebaseApp);
@@ -188,8 +188,8 @@ const TABS = [
   { id: "dispatched", label: "Dispatched", subtitle: "Delivery receipts, returns & gate holds" },
   { id: "schedule", label: "Schedule", subtitle: "Planned milling queue & priorities" },
   { id: "recovery", label: "Recovery & Logs", subtitle: "Production batches, daily plant log & section monitor" },
-  { id: "materials", label: "Raw Materials", subtitle: "Macro/Micro stock, demand simulator & restock" },
-  { id: "bom", label: "Feed BOM", subtitle: "Bill of Materials recipes, Macro/Micro breakdown & batch stock readiness" },
+  { id: "materials", label: "Raw Materials", subtitle: "Macro, Micro & Premix stock, demand simulator & restock" },
+  { id: "bom", label: "Feed BOM", subtitle: "Bill of Materials recipes, Macro/Micro/Premix breakdown & batch stock readiness" },
   { id: "reprocess", label: "Reprocess", subtitle: "Returned feed quarantine & inventory restoration" },
   { id: "customers", label: "Customers", subtitle: "Customer directory & fulfillment summary" },
   { id: "reports", label: "Reports", subtitle: "CSV, Excel, PDF, Messenger/Email sharing, JSON backup & reset" },
@@ -4791,6 +4791,7 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
   if (restoreCatBtn) {
     restoreCatBtn.onclick = async () => {
       const sub = state.materialsSubTab;
+      if (sub === "premix") return;
       const isMicro = sub === "micro" ? true : sub === "macro" ? false : null;
       const missing = missingCatalogEntities(state.rawMaterials, isMicro);
       if (!missing.length) return;
@@ -4824,7 +4825,24 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
   }
 
   const rawAddBtn = document.getElementById("raw-add-btn");
-  if (rawAddBtn) rawAddBtn.onclick = () => openRawMaterialModal(null, modalActions);
+  if (rawAddBtn) {
+    rawAddBtn.onclick = () => {
+      const sub = state.materialsSubTab;
+      const defaultSector =
+        sub === "premix" ? "PREMIX" : sub === "micro" ? "MICRO_FAST" : "MACRO";
+      openRawMaterialModal(null, modalActions, { defaultSector });
+    };
+  }
+
+  const rawAddPremixBtn = document.getElementById("raw-add-premix-btn");
+  if (rawAddPremixBtn) {
+    rawAddPremixBtn.onclick = () => openRawMaterialModal(null, modalActions, { defaultSector: "PREMIX" });
+  }
+
+  const rawAddPremixEmptyBtn = document.getElementById("raw-add-premix-empty-btn");
+  if (rawAddPremixEmptyBtn) {
+    rawAddPremixEmptyBtn.onclick = () => openRawMaterialModal(null, modalActions, { defaultSector: "PREMIX" });
+  }
 
   const rawMultSel = document.getElementById("raw-mult-select");
   if (rawMultSel) rawMultSel.onchange = () => { state.rawDemandMultiplier = Number(rawMultSel.value || 1); render(); };
@@ -4898,6 +4916,11 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
 
   const bomAddRawBtn = document.getElementById("bom-add-raw-btn");
   if (bomAddRawBtn) bomAddRawBtn.onclick = () => openRawMaterialModal(null, modalActions);
+
+  const bomAddPremixBtn = document.getElementById("bom-add-premix-btn");
+  if (bomAddPremixBtn) {
+    bomAddPremixBtn.onclick = () => openRawMaterialModal(null, modalActions, { defaultSector: "PREMIX" });
+  }
 
   const bomSecFilter = document.getElementById("bom-section-filter");
   if (bomSecFilter) bomSecFilter.onchange = () => { setActivePlantFilter(bomSecFilter.value); render(); };

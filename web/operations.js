@@ -58,11 +58,73 @@ export const REPORT_SECTION_OPTIONS = [
 ];
 
 export const MATERIAL_SECTORS = {
-  MACRO: { id: "MACRO", label: "Macro Materials", shortLabel: "Macro", isMicro: false },
-  MICRO_FAST: { id: "MICRO_FAST", label: "Micro • Fast Moving", shortLabel: "Micro: Fast", isMicro: true },
-  MICRO_SLOW: { id: "MICRO_SLOW", label: "Micro • Slow Moving", shortLabel: "Micro: Slow", isMicro: true },
-  MICRO_NON_MOVING: { id: "MICRO_NON_MOVING", label: "Micro • Non-Moving / Trial", shortLabel: "Micro: Non-Mov", isMicro: true }
+  MACRO: { id: "MACRO", label: "Macro Materials", shortLabel: "Macro", isMicro: false, isPremix: false },
+  MICRO_FAST: { id: "MICRO_FAST", label: "Micro • Fast Moving", shortLabel: "Micro: Fast", isMicro: true, isPremix: false },
+  MICRO_SLOW: { id: "MICRO_SLOW", label: "Micro • Slow Moving", shortLabel: "Micro: Slow", isMicro: true, isPremix: false },
+  MICRO_NON_MOVING: { id: "MICRO_NON_MOVING", label: "Micro • Non-Moving / Trial", shortLabel: "Micro: Non-Mov", isMicro: true, isPremix: false },
+  PREMIX: { id: "PREMIX", label: "Premix Materials", shortLabel: "Premix", isMicro: false, isPremix: true }
 };
+
+export const MATERIAL_SECTOR_OPTIONS = [
+  { id: "MACRO", label: "Macro Materials" },
+  { id: "MICRO_FAST", label: "Micro • Fast Moving" },
+  { id: "MICRO_SLOW", label: "Micro • Slow Moving" },
+  { id: "MICRO_NON_MOVING", label: "Micro • Non-Moving / Trial" },
+  { id: "PREMIX", label: "Premix Materials" }
+];
+
+export function formatSupplierTagForSector(sectorId, rawSupplier = "") {
+  const clean = String(rawSupplier || "").trim();
+  const lower = clean.toLowerCase();
+  const isGenericDefault =
+    !clean ||
+    lower === "macro grain supply" ||
+    lower === "premix materials" ||
+    lower === "added via bom" ||
+    lower === "micro • fast moving" ||
+    lower === "micro • slow moving" ||
+    lower === "micro • non-moving" ||
+    lower === "micro • trial" ||
+    lower === "micro • new micromix";
+  const stripSectorPrefix = (val) =>
+    String(val || "")
+      .replace(/^premix(?:\s+materials)?\s*(?:•|-|:)?\s*/i, "")
+      .replace(/^micro\s*(?:•|-|:)?\s*(?:fast moving|slow moving|non-?moving(?:\s*\/\s*trial)?|trial|new micromix)?\s*(?:•|-|:)?\s*/i, "")
+      .replace(/^macro\s*(?:grain supply)?\s*(?:•|-|:)?\s*/i, "")
+      .trim();
+
+  if (sectorId === "PREMIX") {
+    if (isGenericDefault) return "Premix Materials";
+    if (/\bpremix\b/i.test(clean) && !/\bmicro\b|\bmacro\b/i.test(clean)) return clean.slice(0, 120);
+    const base = stripSectorPrefix(clean);
+    return (base ? `Premix • ${base}` : "Premix Materials").slice(0, 120);
+  }
+  if (sectorId === "MICRO_FAST") {
+    if (isGenericDefault) return "Micro • Fast Moving";
+    if (lower.includes("fast moving") && !/\bpremix\b/i.test(clean)) return clean.slice(0, 120);
+    const base = stripSectorPrefix(clean);
+    return (base ? `Micro • Fast Moving • ${base}` : "Micro • Fast Moving").slice(0, 120);
+  }
+  if (sectorId === "MICRO_SLOW") {
+    if (isGenericDefault) return "Micro • Slow Moving";
+    if (lower.includes("slow moving") && !/\bpremix\b/i.test(clean)) return clean.slice(0, 120);
+    const base = stripSectorPrefix(clean);
+    return (base ? `Micro • Slow Moving • ${base}` : "Micro • Slow Moving").slice(0, 120);
+  }
+  if (sectorId === "MICRO_NON_MOVING") {
+    if (isGenericDefault) return "Micro • Non-Moving";
+    if ((lower.includes("non-moving") || lower.includes("non moving") || lower.includes("trial") || lower.includes("new micromix")) && !/\bpremix\b/i.test(clean)) {
+      return clean.slice(0, 120);
+    }
+    const base = stripSectorPrefix(clean);
+    return (base ? `Micro • Non-Moving • ${base}` : "Micro • Non-Moving").slice(0, 120);
+  }
+  // MACRO
+  if (isGenericDefault) return "Macro Grain Supply";
+  const base = stripSectorPrefix(clean);
+  if (!base) return "Macro Grain Supply";
+  return (lower.includes("macro") && !/\bpremix\b|\bmicro\b/i.test(clean) ? clean : `Macro • ${base}`).slice(0, 120);
+}
 
 export const FEED_MATERIAL_CATALOG = [
   // Macro (9)
@@ -138,32 +200,41 @@ for (const spec of FEED_MATERIAL_CATALOG) {
 }
 
 export function inferMaterialSector(material) {
-  const nameKey = String(material?.name || "").trim().toLowerCase();
-  const matched = CATALOG_BY_LOWER.get(nameKey);
-  if (matched) return MATERIAL_SECTORS[matched.sector];
+  const explicitSector = typeof material?.sector === "string" ? material.sector : material?.sector?.id;
+  if (explicitSector && MATERIAL_SECTORS[explicitSector]) {
+    return MATERIAL_SECTORS[explicitSector];
+  }
   const sup = String(material?.supplierName || "").toLowerCase();
+  if (sup.includes("premix material") || /\bpremix\b/.test(sup)) {
+    return MATERIAL_SECTORS.PREMIX;
+  }
   if (sup.includes("fast moving")) return MATERIAL_SECTORS.MICRO_FAST;
   if (sup.includes("slow moving")) return MATERIAL_SECTORS.MICRO_SLOW;
   if (sup.includes("non-moving") || sup.includes("non moving") || sup.includes("trial") || sup.includes("new micromix")) {
     return MATERIAL_SECTORS.MICRO_NON_MOVING;
   }
+  const nameKey = String(material?.name || "").trim().toLowerCase();
+  const matched = CATALOG_BY_LOWER.get(nameKey);
+  if (matched) return MATERIAL_SECTORS[matched.sector];
   if (sup.includes("macro")) return MATERIAL_SECTORS.MACRO;
+  if (/\bpremix(ed)?\b/i.test(nameKey)) return MATERIAL_SECTORS.PREMIX;
   const cat = String(material?.category || "");
   if (cat === "Minerals & Salt" || cat === "Premix & Additives") return MATERIAL_SECTORS.MICRO_SLOW;
   return MATERIAL_SECTORS.MACRO;
 }
 
 export function inferMovementTag(material) {
-  const nameKey = String(material?.name || "").trim().toLowerCase();
-  const matched = CATALOG_BY_LOWER.get(nameKey);
-  if (matched) return matched.movementTag;
+  const sec = inferMaterialSector(material);
+  if (sec.id === "PREMIX") return "PREMIX";
   const sup = String(material?.supplierName || "").toLowerCase();
   if (sup.includes("fast moving")) return "FAST MOVING";
   if (sup.includes("slow moving")) return "SLOW MOVING";
   if (sup.includes("trial")) return "TRIAL";
   if (sup.includes("new micromix")) return "NEW MICROMIX";
   if (sup.includes("non-moving") || sup.includes("non moving")) return "NON MOVING";
-  const sec = inferMaterialSector(material);
+  const nameKey = String(material?.name || "").trim().toLowerCase();
+  const matched = CATALOG_BY_LOWER.get(nameKey);
+  if (matched) return matched.movementTag;
   if (sec.id === "MACRO") return "MACRO";
   if (sec.id === "MICRO_FAST") return "FAST MOVING";
   if (sec.id === "MICRO_NON_MOVING") return "NON MOVING";
@@ -280,9 +351,11 @@ export function buildUnifiedBomMaterialList({
     });
   }
 
+  const sectorOrder = (sec) => (sec?.isPremix ? 2 : sec?.isMicro ? 1 : 0);
   return Array.from(byLower.values()).sort((a, b) => {
     if (a.inInventory !== b.inInventory) return a.inInventory ? -1 : 1;
-    if (a.sector.isMicro !== b.sector.isMicro) return a.sector.isMicro ? 1 : -1;
+    const rankDiff = sectorOrder(a.sector) - sectorOrder(b.sector);
+    if (rankDiff !== 0) return rankDiff;
     return a.name.localeCompare(b.name);
   });
 }
@@ -3287,6 +3360,7 @@ export function buildMultiTabBranchSnapshotPayload({
         const effectiveBase = scaleOverrideKg || Number(bom.batchBaseKg || 1000);
         let macroPct = 0;
         let microPct = 0;
+        let premixPct = 0;
         let minBatches = Infinity;
         for (const l of bom.lines || []) {
           const pct = Number(l.inclusionPct || 0);
@@ -3294,7 +3368,8 @@ export function buildMultiTabBranchSnapshotPayload({
           const nameLower = String(l.materialName || "").trim().toLowerCase();
           const mat = matById.get(l.materialId) || matByName.get(nameLower);
           const sector = inferMaterialSector(mat || { name: l.materialName, category: l.category, supplierName: l.notes });
-          if (sector.isMicro) microPct += pct;
+          if (sector.isPremix) premixPct += pct;
+          else if (sector.isMicro) microPct += pct;
           else macroPct += pct;
           const onHand = mat ? Number(mat.currentStockKg || 0) : 0;
           const maxB = reqKg > 0 ? Math.floor(onHand / reqKg) : 999;
@@ -3303,8 +3378,9 @@ export function buildMultiTabBranchSnapshotPayload({
         const readyBatches = Number.isFinite(minBatches) ? minBatches : 0;
         if (readyBatches >= 1) readyFormulas += 1;
         const readinessLabel = readyBatches >= 3 ? "Healthy" : readyBatches >= 1 ? "Low Watch" : "Short";
+        const premixPart = premixPct > 0 ? ` / Premix ${premixPct.toFixed(0)}%` : "";
         return {
-          label: `${displayProductNameForSection(bom.productName, bom.section)} [${bom.section || "—"}]\nBatch ${formatKg(effectiveBase)} kg • ${(bom.lines || []).length} ingr (Macro ${macroPct.toFixed(0)}% / Micro ${microPct.toFixed(0)}%)`,
+          label: `${displayProductNameForSection(bom.productName, bom.section)} [${bom.section || "—"}]\nBatch ${formatKg(effectiveBase)} kg • ${(bom.lines || []).length} ingr (Macro ${macroPct.toFixed(0)}% / Micro ${microPct.toFixed(0)}%${premixPart})`,
           value: `${readyBatches} batches\n(${readinessLabel})`
         };
       });
@@ -4429,9 +4505,9 @@ export function answerLocalAgriBotQuestion(question, payload = {}) {
   }
 
   // Raw Material / BOM query
-  if (ql.includes("raw") || ql.includes("material") || ql.includes("bom") || ql.includes("corn") || ql.includes("soya") || ql.includes("restock") || ql.includes("ingredient")) {
+  if (ql.includes("raw") || ql.includes("material") || ql.includes("bom") || ql.includes("corn") || ql.includes("soya") || ql.includes("restock") || ql.includes("ingredient") || ql.includes("premix")) {
     if (snap.rawForecasts.length === 0) {
-      return "No raw materials are loaded yet in this workspace. Open Raw Materials to sync or add Macro & Micro stock.";
+      return "No raw materials are loaded yet in this workspace. Open Raw Materials to sync or add Macro, Micro & Premix stock.";
     }
     const urgent = snap.urgentRaw;
     const lines = [
@@ -4446,7 +4522,7 @@ export function answerLocalAgriBotQuestion(question, payload = {}) {
       return usedIn ? ` • UsedIn: ${usedIn}` : "";
     };
     if (urgent.length === 0) {
-      lines.push("All Macro & Micro raw materials currently have healthy stock cover above lead-time reorder thresholds.");
+      lines.push("All Macro, Micro & Premix raw materials currently have healthy stock cover above lead-time reorder thresholds.");
       const lowest = [...snap.rawForecasts]
         .filter((f) => Number.isFinite(f.daysUntilRunOut))
         .sort((a, b) => a.daysUntilRunOut - b.daysUntilRunOut)

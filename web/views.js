@@ -31,7 +31,7 @@ import {
   summarizeSelectedOrders,
   summarizeSelectedSkus,
   todayIsoDate
-} from "./operations.js?v=20261215a";
+} from "./operations.js?v=20261217a";
 
 function buildProductSectionMap(skus = []) {
   const map = new Map();
@@ -1114,16 +1114,6 @@ export function renderRecoveryTab(state, activeRole) {
 export function renderMaterialsTab(state, activeRole) {
   const rawSub = state.materialsSubTab || "all";
   const sub = rawSub === "bom" ? "all" : rawSub;
-  const subNav = `
-    <div class="subtabs no-print" style="justify-content:space-between; align-items:center;">
-      <div style="display:flex; gap:8px; flex-wrap:wrap;">
-        <button type="button" class="chip ${sub === "all" ? "active" : ""}" data-materials-sub="all">All Materials (${state.rawMaterials.length})</button>
-        <button type="button" class="chip ${sub === "macro" ? "active" : ""}" data-materials-sub="macro">Macro Materials</button>
-        <button type="button" class="chip ${sub === "micro" ? "active" : ""}" data-materials-sub="micro">Micro Materials (Fast / Slow / Non-Moving)</button>
-      </div>
-      <button type="button" class="btn btn-sm" data-goto-tab="bom">Open Feed BOM Tab (${state.boms.length}) →</button>
-    </div>
-  `;
 
   const forecasts = computeRawMaterialForecasts({
     materials: state.rawMaterials,
@@ -1136,13 +1126,30 @@ export function renderMaterialsTab(state, activeRole) {
     leadTimeOverrideDays: state.rawLeadOverrideDays
   });
 
+  const macroCount = forecasts.filter((f) => !f.sector.isMicro && !f.sector.isPremix).length;
+  const microCount = forecasts.filter((f) => f.sector.isMicro).length;
+  const premixCount = forecasts.filter((f) => f.sector.isPremix).length;
+
+  const subNav = `
+    <div class="subtabs no-print" style="justify-content:space-between; align-items:center;">
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button type="button" class="chip ${sub === "all" ? "active" : ""}" data-materials-sub="all">All Materials (${state.rawMaterials.length})</button>
+        <button type="button" class="chip ${sub === "macro" ? "active" : ""}" data-materials-sub="macro">Macro Materials (${macroCount})</button>
+        <button type="button" class="chip ${sub === "micro" ? "active" : ""}" data-materials-sub="micro">Micro Materials (${microCount})</button>
+        <button type="button" class="chip ${sub === "premix" ? "active" : ""}" data-materials-sub="premix">Premix Materials (${premixCount})</button>
+      </div>
+      <button type="button" class="btn btn-sm" data-goto-tab="bom">Open Feed BOM Tab (${state.boms.length}) →</button>
+    </div>
+  `;
+
   const q = state.searchText.toLowerCase();
   const isMicroTab = sub === "micro" ? true : sub === "macro" ? false : null;
-  const missingCatalog = missingCatalogEntities(state.rawMaterials, isMicroTab);
+  const missingCatalog = sub === "premix" ? [] : missingCatalogEntities(state.rawMaterials, isMicroTab);
 
   const filtered = forecasts.filter((f) => {
-    if (sub === "macro" && f.sector.isMicro) return false;
+    if (sub === "macro" && (f.sector.isMicro || f.sector.isPremix)) return false;
     if (sub === "micro" && !f.sector.isMicro) return false;
+    if (sub === "premix" && !f.sector.isPremix) return false;
     if (state.rawSectorFilter !== "ALL" && f.sector.id !== state.rawSectorFilter) return false;
     if (state.rawRiskFilter !== "ALL" && f.status !== state.rawRiskFilter) return false;
     if (!q) return true;
@@ -1170,10 +1177,15 @@ export function renderMaterialsTab(state, activeRole) {
 
     <div class="card" style="display:grid; gap:12px;">
       <div class="section-head" style="margin-bottom:0;">
-        <h3>Raw Material Forecast &amp; Stock (${filtered.length})</h3>
+        <h3>${sub === "premix" ? "Premix Materials" : sub === "micro" ? "Micro Materials" : sub === "macro" ? "Macro Materials" : "Raw Material Forecast & Stock"} (${filtered.length})</h3>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <input id="tab-search" class="search-input" placeholder="Search material, supplier, movement..." value="${escapeHtml(state.searchText)}" />
-          ${activeRole.canWriteOperations ? `<button id="raw-add-btn" class="btn btn-primary btn-sm">+ Add Material</button>` : ""}
+          ${
+            activeRole.canWriteOperations
+              ? `<button id="raw-add-btn" class="btn btn-primary btn-sm">${sub === "premix" ? "+ Add Premix Material" : "+ Add Material"}</button>
+                 ${sub !== "premix" ? `<button id="raw-add-premix-btn" type="button" class="btn btn-sm">+ Add Premix</button>` : ""}`
+              : ""
+          }
           <button id="export-csv-btn" class="btn btn-sm">Export CSV</button>
         </div>
       </div>
@@ -1231,7 +1243,15 @@ export function renderMaterialsTab(state, activeRole) {
                       </tr>`
                     )
                     .join("")
-                : `<tr><td colspan="7" class="empty-state">No raw materials match the current filters.</td></tr>`
+                : sub === "premix" && premixCount === 0
+                  ? `<tr><td colspan="7" class="empty-state">
+                      No Premix Materials added yet.${
+                        activeRole.canWriteOperations
+                          ? ` <button id="raw-add-premix-empty-btn" type="button" class="btn btn-primary btn-sm" style="margin-left:8px;">+ Add Premix Material</button>`
+                          : ""
+                      }
+                    </td></tr>`
+                  : `<tr><td colspan="7" class="empty-state">No raw materials match the current filters.</td></tr>`
             }
           </tbody>
         </table>
@@ -1314,6 +1334,7 @@ export function renderBomTab(state, activeRole) {
           ${
             activeRole.canWriteOperations
               ? `<button id="bom-add-raw-btn" type="button" class="btn btn-sm">+ Add Raw Material</button>
+                 <button id="bom-add-premix-btn" type="button" class="btn btn-sm">+ Add Premix</button>
                  <button id="bom-add-btn" type="button" class="btn btn-primary btn-sm">+ Create BOM Formula</button>`
               : ""
           }
@@ -1351,6 +1372,7 @@ export function renderBomTab(state, activeRole) {
                   const totalPct = (bom.lines || []).reduce((s, l) => s + Number(l.inclusionPct || 0), 0);
                   let macroPct = 0;
                   let microPct = 0;
+                  let premixPct = 0;
                   let minBatches = Infinity;
 
                   const linesHtml = (bom.lines || [])
@@ -1362,7 +1384,8 @@ export function renderBomTab(state, activeRole) {
                       const sector = inferMaterialSector(
                         mat || { name: l.materialName, category: l.category, supplierName: l.notes }
                       );
-                      if (sector.isMicro) microPct += pct;
+                      if (sector.isPremix) premixPct += pct;
+                      else if (sector.isMicro) microPct += pct;
                       else macroPct += pct;
                       const movTag = inferMovementTag(
                         mat || { name: l.materialName, category: l.category, supplierName: l.notes }
@@ -1392,7 +1415,7 @@ export function renderBomTab(state, activeRole) {
                             ${escapeHtml(bom.section)} • Batch ${formatNum(effectiveBatchKg, 0)} kg${scaleOverrideKg ? ` (base ${formatNum(bom.batchBaseKg, 0)} kg)` : ""} • Total ${formatNum(totalPct, 1)}%
                           </div>
                           <div style="font-size:11px;color:var(--muted)">
-                            Macro ${formatNum(macroPct, 1)}% • Micro ${formatNum(microPct, 1)}% • ${(bom.lines || []).length} ingredients
+                            Macro ${formatNum(macroPct, 1)}% • Micro ${formatNum(microPct, 1)}%${premixPct > 0 ? ` • Premix ${formatNum(premixPct, 1)}%` : ""} • ${(bom.lines || []).length} ingredients
                           </div>
                         </div>
                         ${statusPill(readyBatches >= 3 ? "Healthy" : readyBatches >= 1 ? "Low Watch" : "Critical")}

@@ -4,6 +4,7 @@ import {
   FIREBASE_CONFIG,
   FIRESTORE_DATABASE_ID,
   HOSTED_WEB_URL,
+  MATERIAL_SECTOR_OPTIONS,
   SELECTIVE_RESET_COLLECTION_OPTIONS,
   SNAPSHOT_ALL_BRANCH_KEY,
   SNAPSHOT_TAB_OPTIONS,
@@ -82,7 +83,10 @@ import {
   formatBags,
   formatKg,
   formatPlantWorkspaceName,
+  formatSupplierTagForSector,
   generatePendingInvitePass,
+  inferMaterialSector,
+  inferMovementTag,
   missingCatalogEntities,
   normalizePlantSectionTarget,
   normalizeSnapshotBranchKey,
@@ -1835,6 +1839,103 @@ test("buildMultiTabBranchSnapshotPayload includes all customers and records with
   assert.ok(!custTable.rows.some((r) => r.label.includes("more customers")));
   assert.ok(!ordTable.rows.some((r) => r.label.includes("more orders")));
 });
+
+test("Premix Materials sector classification, supplier formatting, Feed BOM pool, and snapshot percentages", () => {
+  assert.ok(MATERIAL_SECTOR_OPTIONS.some((s) => s.id === "PREMIX" && s.label === "Premix Materials"));
+
+  // Sector formatting & persistence tag
+  assert.equal(formatSupplierTagForSector("PREMIX", ""), "Premix Materials");
+  assert.equal(formatSupplierTagForSector("PREMIX", "Macro Grain Supply"), "Premix Materials");
+  assert.equal(formatSupplierTagForSector("PREMIX", "Micro • Fast Moving"), "Premix Materials");
+  assert.equal(formatSupplierTagForSector("PREMIX", "AgriBlend Corp"), "Premix • AgriBlend Corp");
+  assert.equal(formatSupplierTagForSector("MACRO", "Premix • AgriBlend Corp"), "Macro • AgriBlend Corp");
+
+  // Reclassified catalog item + brand new custom premix item
+  const customPremix = {
+    id: "raw_premix_1",
+    name: "Starter Hog Base Mix",
+    category: "Premix & Additives",
+    currentStockKg: 250,
+    reorderThresholdKg: 50,
+    usageSharePct: 2,
+    supplierName: formatSupplierTagForSector("PREMIX", "")
+  };
+  const namedPremix = {
+    id: "raw_premix_2",
+    name: "Broiler Finisher Premix",
+    category: "Premix & Additives",
+    currentStockKg: 120,
+    reorderThresholdKg: 30,
+    usageSharePct: 1,
+    supplierName: ""
+  };
+  const reclassifiedCatalog = {
+    id: "raw_swine_mineral_1",
+    name: "Swine Mineral 1 (Premix)",
+    category: "Minerals & Salt",
+    currentStockKg: 200,
+    supplierName: "Premix Materials"
+  };
+
+  assert.equal(inferMaterialSector(customPremix).id, "PREMIX");
+  assert.equal(inferMaterialSector(customPremix).isPremix, true);
+  assert.equal(inferMaterialSector(customPremix).isMicro, false);
+  assert.equal(inferMovementTag(customPremix), "PREMIX");
+
+  assert.equal(inferMaterialSector(namedPremix).id, "PREMIX");
+  assert.equal(inferMaterialSector(reclassifiedCatalog).id, "PREMIX");
+
+  // Forecasts & unified BOM list preserve Premix Materials
+  const forecasts = computeRawMaterialForecasts({
+    materials: [customPremix, namedPremix],
+    batches: [],
+    schedules: [],
+    boms: []
+  });
+  assert.equal(forecasts.filter((f) => f.sector.isPremix).length, 2);
+
+  const unified = buildUnifiedBomMaterialList({
+    rawMaterials: [
+      { id: "m_corn", name: "Whole Yellow Corn/Balanok Corn", category: "Grains & Energy", currentStockKg: 5000 },
+      customPremix
+    ]
+  });
+  const bomPremix = unified.find((m) => m.name === "Starter Hog Base Mix");
+  assert.ok(bomPremix);
+  assert.equal(bomPremix.sector.id, "PREMIX");
+  assert.equal(bomPremix.movementTag, "PREMIX");
+
+  // Feed BOM snapshot shows Premix % when formula includes Premix materials
+  const bomSnapshot = buildMultiTabBranchSnapshotPayload({
+    selectedBranch: "SAN ROQUE",
+    selectedModules: ["feed_bom"],
+    asOfDate: "2026-12-17",
+    state: {
+      skus: [{ id: "s1", productName: "STARTER HOG", section: "SAN ROQUE", standardBagWeightKg: 50 }],
+      rawMaterials: [
+        { id: "m_corn", name: "Whole Yellow Corn/Balanok Corn", category: "Grains & Energy", currentStockKg: 5000 },
+        customPremix
+      ],
+      boms: [
+        {
+          id: "b1",
+          productName: "STARTER HOG",
+          section: "SAN ROQUE",
+          batchBaseKg: 1000,
+          lines: [
+            { materialId: "m_corn", materialName: "Whole Yellow Corn/Balanok Corn", category: "Grains & Energy", inclusionPct: 98 },
+            { materialId: "raw_premix_1", materialName: "Starter Hog Base Mix", category: "Premix & Additives", inclusionPct: 2 }
+          ]
+        }
+      ]
+    },
+    summaries: []
+  });
+  const bomTable = bomSnapshot.tables.find((t) => t.leftHeader.startsWith("FEED BOM"));
+  assert.ok(bomTable);
+  assert.match(bomTable.rows[0].label, /Macro 98% \/ Micro 0% \/ Premix 2%/);
+});
+
 
 
 
