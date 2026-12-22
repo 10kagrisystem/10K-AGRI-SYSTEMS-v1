@@ -10,6 +10,7 @@ import {
   buildMultiTabBranchSnapshotPayload,
   buildPlantReport,
   buildWorkspaceInviteCode,
+  classifyIngredientKind,
   computeDailyLogs,
   computeKpis,
   computeRawMaterialForecasts,
@@ -18,8 +19,11 @@ import {
   formatBags,
   formatKg,
   formatPlantWorkspaceName,
+  getBomTypeMeta,
+  getIngredientKindMeta,
   getSnapshotBranchKeys,
   getWorkspaceSyncErrorSummary,
+  inferBomType,
   inferMaterialSector,
   inferMovementTag,
   missingCatalogEntities,
@@ -29,10 +33,11 @@ import {
   resolveSnapshotModulesForBranch,
   resolveWorkspacePlants,
   resolvedDispatchStatus,
+  stripBomTypeTag,
   summarizeSelectedOrders,
   summarizeSelectedSkus,
   todayIsoDate
-} from "./operations.js?v=20261217b";
+} from "./operations.js?v=20261221a";
 
 function buildProductSectionMap(skus = []) {
   const map = new Map();
@@ -1131,17 +1136,21 @@ export function renderMaterialsTab(state, activeRole) {
     leadTimeOverrideDays: state.rawLeadOverrideDays
   });
 
-  const macroCount = forecasts.filter((f) => !f.sector.isMicro && !f.sector.isPremix).length;
+  const macroCount = forecasts.filter((f) => !f.sector.isMicro && !f.sector.isPremix && !f.sector.isBasemix).length;
   const microCount = forecasts.filter((f) => f.sector.isMicro).length;
+  const liquidCount = forecasts.filter((f) => classifyIngredientKind(f.material) === "LIQUID").length;
   const premixCount = forecasts.filter((f) => f.sector.isPremix).length;
+  const basemixCount = forecasts.filter((f) => f.sector.isBasemix).length;
 
   const subNav = `
     <div class="subtabs no-print" style="justify-content:space-between; align-items:center;">
       <div style="display:flex; gap:8px; flex-wrap:wrap;">
         <button type="button" class="chip ${sub === "all" ? "active" : ""}" data-materials-sub="all">All Materials (${state.rawMaterials.length})</button>
-        <button type="button" class="chip ${sub === "macro" ? "active" : ""}" data-materials-sub="macro">Macro Materials (${macroCount})</button>
-        <button type="button" class="chip ${sub === "micro" ? "active" : ""}" data-materials-sub="micro">Micro Materials (${microCount})</button>
-        <button type="button" class="chip ${sub === "premix" ? "active" : ""}" data-materials-sub="premix">Premix Materials (${premixCount})</button>
+        <button type="button" class="chip ${sub === "macro" ? "active" : ""}" data-materials-sub="macro">Macro / Raw (${macroCount})</button>
+        <button type="button" class="chip ${sub === "micro" ? "active" : ""}" data-materials-sub="micro">Micro (${microCount})</button>
+        <button type="button" class="chip ${sub === "liquid" ? "active" : ""}" data-materials-sub="liquid">Liquids (${liquidCount})</button>
+        <button type="button" class="chip ${sub === "premix" ? "active" : ""}" data-materials-sub="premix">Premix (${premixCount})</button>
+        <button type="button" class="chip ${sub === "basemix" ? "active" : ""}" data-materials-sub="basemix">Basemix (${basemixCount})</button>
       </div>
       <button type="button" class="btn btn-sm" data-goto-tab="bom">Open Feed BOM Tab (${state.boms.length}) →</button>
     </div>
@@ -1149,12 +1158,18 @@ export function renderMaterialsTab(state, activeRole) {
 
   const q = state.searchText.toLowerCase();
   const isMicroTab = sub === "micro" ? true : sub === "macro" ? false : null;
-  const missingCatalog = sub === "premix" ? [] : missingCatalogEntities(state.rawMaterials, isMicroTab);
+  const missingCatalog =
+    sub === "premix" || sub === "basemix" || sub === "liquid"
+      ? []
+      : missingCatalogEntities(state.rawMaterials, isMicroTab);
 
   const filtered = forecasts.filter((f) => {
-    if (sub === "macro" && (f.sector.isMicro || f.sector.isPremix)) return false;
+    const kind = classifyIngredientKind(f.material);
+    if (sub === "macro" && (f.sector.isMicro || f.sector.isPremix || f.sector.isBasemix)) return false;
     if (sub === "micro" && !f.sector.isMicro) return false;
+    if (sub === "liquid" && kind !== "LIQUID") return false;
     if (sub === "premix" && !f.sector.isPremix) return false;
+    if (sub === "basemix" && !f.sector.isBasemix) return false;
     if (state.rawSectorFilter !== "ALL" && f.sector.id !== state.rawSectorFilter) return false;
     if (state.rawRiskFilter !== "ALL" && f.status !== state.rawRiskFilter) return false;
     if (!q) return true;
@@ -1162,9 +1177,23 @@ export function renderMaterialsTab(state, activeRole) {
       String(f.material.name || "").toLowerCase().includes(q) ||
       String(f.material.category || "").toLowerCase().includes(q) ||
       String(f.material.supplierName || "").toLowerCase().includes(q) ||
-      f.movementTag.toLowerCase().includes(q)
+      f.movementTag.toLowerCase().includes(q) ||
+      kind.toLowerCase().includes(q)
     );
   });
+
+  const headingLabel =
+    sub === "basemix"
+      ? "Basemix Materials"
+      : sub === "premix"
+        ? "Premix Materials"
+        : sub === "liquid"
+          ? "Liquids & Oils"
+          : sub === "micro"
+            ? "Micro Materials"
+            : sub === "macro"
+              ? "Macro / Raw Materials"
+              : "Raw Material Forecast & Stock";
 
   return `
     ${subNav}
@@ -1182,13 +1211,31 @@ export function renderMaterialsTab(state, activeRole) {
 
     <div class="card" style="display:grid; gap:12px;">
       <div class="section-head" style="margin-bottom:0;">
-        <h3>${sub === "premix" ? "Premix Materials" : sub === "micro" ? "Micro Materials" : sub === "macro" ? "Macro Materials" : "Raw Material Forecast & Stock"} (${filtered.length})</h3>
+        <div>
+          <h3>${headingLabel} (${filtered.length})</h3>
+          <div class="bom-legend-row" style="margin-top:4px;">
+            <span class="pill pill-raw">RAW</span>
+            <span class="pill pill-liquid">LIQUID</span>
+            <span class="pill pill-premix">PREMIX</span>
+            <span class="pill pill-basemix">BASEMIX</span>
+            <span class="pill pill-fg">FINISHED GOODS</span>
+          </div>
+        </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <input id="tab-search" class="search-input" placeholder="Search material, supplier, movement..." value="${escapeHtml(state.searchText)}" />
+          <input id="tab-search" class="search-input" placeholder="Search material, type, supplier..." value="${escapeHtml(state.searchText)}" />
           ${
             activeRole.canWriteOperations
-              ? `<button id="raw-add-btn" class="btn btn-primary btn-sm">${sub === "premix" ? "+ Add Premix Material" : "+ Add Material"}</button>
-                 ${sub !== "premix" ? `<button id="raw-add-premix-btn" type="button" class="btn btn-sm">+ Add Premix</button>` : ""}`
+              ? `<button id="raw-add-btn" class="btn btn-primary btn-sm">${
+                  sub === "basemix"
+                    ? "+ Add Basemix"
+                    : sub === "premix"
+                      ? "+ Add Premix"
+                      : sub === "liquid"
+                        ? "+ Add Liquid"
+                        : "+ Add Material"
+                }</button>
+                 ${sub !== "premix" ? `<button id="raw-add-premix-btn" type="button" class="btn btn-sm">+ Premix</button>` : ""}
+                 ${sub !== "basemix" ? `<button id="raw-add-basemix-btn" type="button" class="btn btn-sm">+ Basemix</button>` : ""}`
               : ""
           }
           <button id="export-csv-btn" class="btn btn-sm">Export CSV</button>
@@ -1220,16 +1267,20 @@ export function renderMaterialsTab(state, activeRole) {
 
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Material &amp; Sector</th><th>On Hand</th><th>Usage / Day</th><th>Runway</th><th>Recommended Restock</th><th>Status</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Material &amp; Type</th><th>On Hand</th><th>Usage / Day</th><th>Runway</th><th>Recommended Restock</th><th>Status</th><th>Actions</th></tr></thead>
           <tbody>
             ${
               filtered.length
                 ? filtered
-                    .map(
-                      (f) => `<tr>
+                    .map((f) => {
+                      const kindMeta = getIngredientKindMeta(f.material);
+                      return `<tr>
                         <td>
-                          <strong>${escapeHtml(f.material.name)}</strong>
-                          <div style="font-size:11px;color:var(--muted)">${escapeHtml(f.sector.shortLabel)} • ${escapeHtml(f.movementTag)} • Min ${formatNum(f.material.reorderThresholdKg, 0)} kg</div>
+                          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                            <span class="pill ${kindMeta.pillClass}" style="padding:1px 7px; font-size:10px;">${escapeHtml(kindMeta.shortLabel)}</span>
+                            <strong>${escapeHtml(f.material.name)}</strong>
+                          </div>
+                          <div style="font-size:11px;color:var(--muted); margin-top:2px;">${escapeHtml(f.sector.shortLabel)} • ${escapeHtml(f.movementTag)} • ${escapeHtml(f.material.category || "")} • Min ${formatNum(f.material.reorderThresholdKg, 0)} kg</div>
                         </td>
                         <td><strong>${formatNum(f.material.currentStockKg, 1)} kg</strong></td>
                         <td>${formatNum(f.simulatedAvgDailyKg, 1)} kg/d</td>
@@ -1245,18 +1296,26 @@ export function renderMaterialsTab(state, activeRole) {
                               : ""
                           }
                         </td>
-                      </tr>`
-                    )
+                      </tr>`;
+                    })
                     .join("")
-                : sub === "premix" && premixCount === 0
+                : sub === "basemix" && basemixCount === 0
                   ? `<tr><td colspan="7" class="empty-state">
-                      No Premix Materials added yet.${
+                      No Basemix Materials added yet.${
                         activeRole.canWriteOperations
-                          ? ` <button id="raw-add-premix-empty-btn" type="button" class="btn btn-primary btn-sm" style="margin-left:8px;">+ Add Premix Material</button>`
+                          ? ` <button id="raw-add-basemix-empty-btn" type="button" class="btn btn-primary btn-sm" style="margin-left:8px;">+ Add Basemix Material</button>`
                           : ""
                       }
                     </td></tr>`
-                  : `<tr><td colspan="7" class="empty-state">No raw materials match the current filters.</td></tr>`
+                  : sub === "premix" && premixCount === 0
+                    ? `<tr><td colspan="7" class="empty-state">
+                        No Premix Materials added yet.${
+                          activeRole.canWriteOperations
+                            ? ` <button id="raw-add-premix-empty-btn" type="button" class="btn btn-primary btn-sm" style="margin-left:8px;">+ Add Premix Material</button>`
+                            : ""
+                        }
+                      </td></tr>`
+                    : `<tr><td colspan="7" class="empty-state">No raw materials match the current filters.</td></tr>`
             }
           </tbody>
         </table>
@@ -1267,27 +1326,44 @@ export function renderMaterialsTab(state, activeRole) {
 
 export function renderBomTab(state, activeRole) {
   const secFilter = state.sectionFilter || "ALL";
+  const typeFilter = state.bomTypeFilter || "ALL";
   const q = String(state.searchText || "").trim().toLowerCase();
   const scaleOverrideKg = state.bomBatchScaleKg ? Math.max(1, Number(state.bomBatchScaleKg)) : null;
 
   const matById = new Map((state.rawMaterials || []).map((m) => [m.id, m]));
   const matByName = new Map((state.rawMaterials || []).map((m) => [String(m.name || "").trim().toLowerCase(), m]));
 
-  const filteredBoms = (state.boms || []).filter((bom) => {
-    if (secFilter !== "ALL" && bom.section !== secFilter) return false;
-    if (!q) return true;
-    const baseHit =
-      String(bom.productName || "").toLowerCase().includes(q) ||
-      String(bom.section || "").toLowerCase().includes(q) ||
-      String(bom.notes || "").toLowerCase().includes(q);
-    if (baseHit) return true;
-    return (bom.lines || []).some(
-      (l) =>
-        String(l.materialName || "").toLowerCase().includes(q) ||
-        String(l.category || "").toLowerCase().includes(q) ||
-        String(l.notes || "").toLowerCase().includes(q)
-    );
-  });
+  const allBomsInPlant = (state.boms || []).filter((bom) => secFilter === "ALL" || bom.section === secFilter);
+  const premixBomCount = allBomsInPlant.filter((b) => inferBomType(b) === "PREMIX").length;
+  const basemixBomCount = allBomsInPlant.filter((b) => inferBomType(b) === "BASEMIX").length;
+  const fgBomCount = allBomsInPlant.filter((b) => inferBomType(b) === "FINISHED_GOODS").length;
+
+  const stageOrder = (bom) => getBomTypeMeta(bom).stageNumber;
+  const filteredBoms = allBomsInPlant
+    .filter((bom) => {
+      const bType = inferBomType(bom);
+      if (typeFilter !== "ALL" && bType !== typeFilter) return false;
+      if (!q) return true;
+      const bMeta = getBomTypeMeta(bType);
+      const baseHit =
+        String(bom.productName || "").toLowerCase().includes(q) ||
+        String(bom.section || "").toLowerCase().includes(q) ||
+        String(bom.notes || "").toLowerCase().includes(q) ||
+        bMeta.label.toLowerCase().includes(q) ||
+        bMeta.shortLabel.toLowerCase().includes(q);
+      if (baseHit) return true;
+      return (bom.lines || []).some(
+        (l) =>
+          String(l.materialName || "").toLowerCase().includes(q) ||
+          String(l.category || "").toLowerCase().includes(q) ||
+          String(l.notes || "").toLowerCase().includes(q)
+      );
+    })
+    .sort((a, b) => {
+      const stDiff = stageOrder(a) - stageOrder(b);
+      if (stDiff !== 0) return stDiff;
+      return String(a.productName || "").localeCompare(String(b.productName || ""));
+    });
 
   const distinctUsed = new Set();
   let readyCount = 0;
@@ -1308,11 +1384,35 @@ export function renderBomTab(state, activeRole) {
 
   return `
     ${renderActivePlantFilterBanner(secFilter)}
+    <div class="bom-stage-flow no-print">
+      <button type="button" class="bom-stage-step stage-premix ${typeFilter === "PREMIX" ? "active" : ""}" data-bom-type-filter="${typeFilter === "PREMIX" ? "ALL" : "PREMIX"}">
+        <div class="bom-stage-title">
+          <span>1. Premix BOM</span>
+          <span class="pill pill-premix">${premixBomCount}</span>
+        </div>
+        <div class="bom-stage-desc">Mix raw materials &amp; micro additives. Producing reduces raw stock &amp; adds Premix stock.</div>
+      </button>
+      <button type="button" class="bom-stage-step stage-basemix ${typeFilter === "BASEMIX" ? "active" : ""}" data-bom-type-filter="${typeFilter === "BASEMIX" ? "ALL" : "BASEMIX"}">
+        <div class="bom-stage-title">
+          <span>2. Basemix BOM</span>
+          <span class="pill pill-basemix">${basemixBomCount}</span>
+        </div>
+        <div class="bom-stage-desc">Mix raw materials, liquids &amp; premixes. Producing reduces stock &amp; adds Basemix stock.</div>
+      </button>
+      <button type="button" class="bom-stage-step stage-fg ${typeFilter === "FINISHED_GOODS" ? "active" : ""}" data-bom-type-filter="${typeFilter === "FINISHED_GOODS" ? "ALL" : "FINISHED_GOODS"}">
+        <div class="bom-stage-title">
+          <span>3. Finished Goods BOM</span>
+          <span class="pill pill-fg">${fgBomCount}</span>
+        </div>
+        <div class="bom-stage-desc">Formulate finished feed with raw materials, liquids &amp; basemixes. Producing reduces all stock.</div>
+      </button>
+    </div>
+
     <div class="kpi-grid">
       <div class="kpi-card">
         <div class="kpi-label">Feed BOM Formulas</div>
         <div class="kpi-value">${filteredBoms.length}</div>
-        <div class="kpi-sub">${(state.boms || []).length} total recipes saved</div>
+        <div class="kpi-sub">Premix ${premixBomCount} • Basemix ${basemixBomCount} • FG ${fgBomCount}</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Ready to Mill</div>
@@ -1320,9 +1420,9 @@ export function renderBomTab(state, activeRole) {
         <div class="kpi-sub">Formulas with ≥ 1 batch stocked</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">Raw Materials Available</div>
+        <div class="kpi-label">Materials Available</div>
         <div class="kpi-value">${(state.rawMaterials || []).length}</div>
-        <div class="kpi-sub">All existing &amp; added materials synced</div>
+        <div class="kpi-sub">Raw, Liquids, Premix &amp; Basemix synced</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Ingredients Used</div>
@@ -1333,19 +1433,46 @@ export function renderBomTab(state, activeRole) {
 
     <div class="card" style="display:grid; gap:12px;">
       <div class="section-head" style="margin-bottom:0;">
-        <h3>Feed Bill of Materials (${filteredBoms.length})</h3>
+        <div>
+          <h3>Feed Bill of Materials (${filteredBoms.length})</h3>
+          <div class="bom-legend-row" style="margin-top:4px;">
+            <span class="pill pill-raw">RAW</span>
+            <span class="pill pill-liquid">LIQUID</span>
+            <span class="pill pill-premix">PREMIX</span>
+            <span class="pill pill-basemix">BASEMIX</span>
+            <span class="pill pill-fg">FINISHED GOODS</span>
+          </div>
+        </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <input id="tab-search" class="search-input" placeholder="Search feed product, section or ingredient..." value="${escapeHtml(state.searchText)}" />
+          <input id="tab-search" class="search-input" placeholder="Search formula, stage, section or ingredient..." value="${escapeHtml(state.searchText)}" />
           ${
             activeRole.canWriteOperations
-              ? `<button id="bom-add-raw-btn" type="button" class="btn btn-sm">+ Add Raw Material</button>
-                 <button id="bom-add-premix-btn" type="button" class="btn btn-sm">+ Add Premix</button>
-                 <button id="bom-add-btn" type="button" class="btn btn-primary btn-sm">+ Create BOM Formula</button>`
+              ? `<button id="bom-add-premix-bom-btn" type="button" class="btn btn-sm">+ Premix BOM</button>
+                 <button id="bom-add-basemix-bom-btn" type="button" class="btn btn-sm">+ Basemix BOM</button>
+                 <button id="bom-add-btn" type="button" class="btn btn-primary btn-sm">+ Finished Goods BOM</button>`
               : ""
           }
-          <button type="button" class="btn btn-sm" data-goto-tab="materials">Raw Materials (${(state.rawMaterials || []).length})</button>
+          <button type="button" class="btn btn-sm" data-goto-tab="materials">Materials (${(state.rawMaterials || []).length})</button>
           <button id="export-csv-btn" type="button" class="btn btn-sm">Export CSV</button>
         </div>
+      </div>
+
+      <div class="subtabs no-print" style="align-items:center; justify-content:space-between;">
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button type="button" class="chip ${typeFilter === "ALL" ? "active" : ""}" data-bom-type-filter="ALL">All Stages (${allBomsInPlant.length})</button>
+          <button type="button" class="chip ${typeFilter === "PREMIX" ? "active" : ""}" data-bom-type-filter="PREMIX">1. Premix BOM (${premixBomCount})</button>
+          <button type="button" class="chip ${typeFilter === "BASEMIX" ? "active" : ""}" data-bom-type-filter="BASEMIX">2. Basemix BOM (${basemixBomCount})</button>
+          <button type="button" class="chip ${typeFilter === "FINISHED_GOODS" ? "active" : ""}" data-bom-type-filter="FINISHED_GOODS">3. Finished Goods BOM (${fgBomCount})</button>
+        </div>
+        ${
+          activeRole.canWriteOperations
+            ? `<div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button id="bom-add-raw-btn" type="button" class="btn btn-sm">+ Raw Material</button>
+                <button id="bom-add-premix-btn" type="button" class="btn btn-sm">+ Premix Item</button>
+                <button id="bom-add-basemix-btn" type="button" class="btn btn-sm">+ Basemix Item</button>
+              </div>`
+            : ""
+        }
       </div>
 
       <div class="sim-bar no-print">
@@ -1360,7 +1487,7 @@ export function renderBomTab(state, activeRole) {
           <label for="bom-scale-select">Batch Scale:</label>
           <select id="bom-scale-select">
             <option value="" ${scaleOverrideKg === null ? "selected" : ""}>Formula Base</option>
-            ${[500, 1000, 2000, 5000]
+            ${[100, 250, 500, 1000, 2000, 5000]
               .map((kg) => `<option value="${kg}" ${scaleOverrideKg === kg ? "selected" : ""}>${formatNum(kg, 0)} kg</option>`)
               .join("")}
           </select>
@@ -1373,11 +1500,16 @@ export function renderBomTab(state, activeRole) {
           ? `<div class="two-col">
               ${filteredBoms
                 .map((bom) => {
+                  const bomType = inferBomType(bom);
+                  const bomMeta = getBomTypeMeta(bomType);
                   const effectiveBatchKg = scaleOverrideKg || Number(bom.batchBaseKg || 1000);
                   const totalPct = (bom.lines || []).reduce((s, l) => s + Number(l.inclusionPct || 0), 0);
+                  const cleanNote = stripBomTypeTag(bom.notes);
                   let macroPct = 0;
                   let microPct = 0;
+                  let liquidPct = 0;
                   let premixPct = 0;
+                  let basemixPct = 0;
                   let minBatches = Infinity;
 
                   const linesHtml = (bom.lines || [])
@@ -1386,56 +1518,84 @@ export function renderBomTab(state, activeRole) {
                       const reqKg = (effectiveBatchKg * pct) / 100;
                       const nameLower = String(l.materialName || "").trim().toLowerCase();
                       const mat = matById.get(l.materialId) || matByName.get(nameLower);
-                      const sector = inferMaterialSector(
-                        mat || { name: l.materialName, category: l.category, supplierName: l.notes }
-                      );
-                      if (sector.isPremix) premixPct += pct;
+                      const targetProxy = mat || { name: l.materialName, category: l.category, supplierName: l.notes };
+                      const sector = inferMaterialSector(targetProxy);
+                      const kindMeta = getIngredientKindMeta(targetProxy);
+                      if (kindMeta.id === "BASEMIX") basemixPct += pct;
+                      else if (kindMeta.id === "PREMIX") premixPct += pct;
+                      else if (kindMeta.id === "LIQUID") liquidPct += pct;
                       else if (sector.isMicro) microPct += pct;
                       else macroPct += pct;
-                      const movTag = inferMovementTag(
-                        mat || { name: l.materialName, category: l.category, supplierName: l.notes }
-                      );
+                      const movTag = inferMovementTag(targetProxy);
                       const onHand = mat ? Number(mat.currentStockKg || 0) : 0;
                       const maxB = reqKg > 0 ? Math.floor(onHand / reqKg) : 999;
                       if (maxB < minBatches) minBatches = maxB;
                       return `<tr>
                         <td>
-                          <strong>${escapeHtml(l.materialName)}</strong>
+                          <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+                            <span class="pill ${kindMeta.pillClass}" style="padding:1px 6px; font-size:9.5px;">${escapeHtml(kindMeta.shortLabel)}</span>
+                            <strong>${escapeHtml(l.materialName)}</strong>
+                          </div>
                           <div style="font-size:10px;color:var(--muted)">${escapeHtml(movTag)}${l.category ? ` • ${escapeHtml(l.category)}` : ""}</div>
                         </td>
                         <td>${formatNum(pct, 2)}%</td>
                         <td>${formatNum(reqKg, 1)} kg</td>
-                        <td>${mat ? `${formatNum(onHand, 0)} kg (${maxB}x)` : '<span class="pill pill-warn">Not in stock</span>'}</td>
+                        <td>${mat ? `${formatNum(onHand, 1)} kg (${maxB}x)` : '<span class="pill pill-warn">Not in stock</span>'}</td>
                       </tr>`;
                     })
                     .join("");
 
                   const readyBatches = Number.isFinite(minBatches) ? minBatches : 0;
+                  const outMat =
+                    bomType === "PREMIX" || bomType === "BASEMIX"
+                      ? matByName.get(String(bom.productName || "").trim().toLowerCase())
+                      : null;
+                  const mixParts = [`Raw ${formatNum(macroPct, 1)}%`, `Micro ${formatNum(microPct, 1)}%`];
+                  if (liquidPct > 0) mixParts.push(`Liquid ${formatNum(liquidPct, 1)}%`);
+                  if (premixPct > 0) mixParts.push(`Premix ${formatNum(premixPct, 1)}%`);
+                  if (basemixPct > 0) mixParts.push(`Basemix ${formatNum(basemixPct, 1)}%`);
+
+                  const produceLabel =
+                    bomType === "PREMIX"
+                      ? "Produce Premix"
+                      : bomType === "BASEMIX"
+                        ? "Produce Basemix"
+                        : "Produce Batch";
+
                   return `
-                    <div class="card" style="display:grid; gap:10px;">
-                      <div class="section-head" style="margin-bottom:0;">
+                    <div class="card ${bomMeta.cardClass}" style="display:grid; gap:10px;">
+                      <div class="section-head" style="margin-bottom:0; align-items:flex-start;">
                         <div>
-                          <strong>${escapeHtml(bom.productName)}</strong>
+                          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:2px;">
+                            <span class="pill ${bomMeta.pillClass}" style="padding:2px 8px; font-size:10px;">Stage ${bomMeta.stageNumber} • ${escapeHtml(bomMeta.label)}</span>
+                            <strong>${escapeHtml(bom.productName)}</strong>
+                          </div>
                           <div style="font-size:12px;color:var(--muted)">
                             ${escapeHtml(bom.section)} • Batch ${formatNum(effectiveBatchKg, 0)} kg${scaleOverrideKg ? ` (base ${formatNum(bom.batchBaseKg, 0)} kg)` : ""} • Total ${formatNum(totalPct, 1)}%
                           </div>
                           <div style="font-size:11px;color:var(--muted)">
-                            Macro ${formatNum(macroPct, 1)}% • Micro ${formatNum(microPct, 1)}%${premixPct > 0 ? ` • Premix ${formatNum(premixPct, 1)}%` : ""} • ${(bom.lines || []).length} ingredients
+                            ${mixParts.join(" • ")} • ${(bom.lines || []).length} ingredients
                           </div>
+                          ${
+                            bomType === "PREMIX" || bomType === "BASEMIX"
+                              ? `<div style="font-size:11px; margin-top:2px;">Current ${escapeHtml(bomMeta.shortLabel)} Stock: <strong>${outMat ? `${formatNum(outMat.currentStockKg, 1)} kg` : "0 kg (will auto-create)"}</strong></div>`
+                              : ""
+                          }
                         </div>
                         ${statusPill(readyBatches >= 3 ? "Healthy" : readyBatches >= 1 ? "Low Watch" : "Critical")}
                       </div>
-                      <div style="font-size:12px; color:var(--muted);">Max millable batches from current raw stock: <strong>${readyBatches}</strong></div>
+                      <div style="font-size:12px; color:var(--muted);">Max millable batches from current stock: <strong>${readyBatches}</strong></div>
                       <div class="table-wrap" style="max-height:310px; overflow-y:auto;">
                         <table>
                           <thead><tr><th>Ingredient</th><th>%</th><th>Per Batch</th><th>Stock</th></tr></thead>
                           <tbody>${linesHtml}</tbody>
                         </table>
                       </div>
-                      ${bom.notes ? `<div style="font-size:11px; color:var(--muted);">Note: ${escapeHtml(bom.notes)}</div>` : ""}
+                      ${cleanNote ? `<div style="font-size:11px; color:var(--muted);">Note: ${escapeHtml(cleanNote)}</div>` : ""}
                       ${
                         activeRole.canWriteOperations
                           ? `<div class="action-cell">
+                              <button class="btn btn-primary btn-sm" data-produce-bom="${escapeHtml(bom.id)}">${produceLabel}</button>
                               <button class="btn btn-sm" data-edit-bom="${escapeHtml(bom.id)}">Edit Formula</button>
                               <button class="btn btn-sm" data-clone-bom="${escapeHtml(bom.id)}">Clone</button>
                               <button class="btn btn-danger btn-sm" data-delete-bom="${escapeHtml(bom.id)}">Delete</button>
@@ -1449,8 +1609,8 @@ export function renderBomTab(state, activeRole) {
             </div>`
           : `<div class="empty-state">${
               (state.boms || []).length
-                ? "No Feed BOM formulas match the current search or plant filter."
-                : 'No Feed BOM formulas saved yet. Click "+ Create BOM Formula" to add one.'
+                ? "No Feed BOM formulas match the current stage, search, or plant filter."
+                : 'No Feed BOM formulas saved yet. Start with "+ Premix BOM", "+ Basemix BOM", or "+ Finished Goods BOM".'
             }</div>`
       }
     </div>

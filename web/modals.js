@@ -1,4 +1,5 @@
 import {
+  BOM_TYPE_OPTIONS,
   FEED_MATERIAL_CATALOG,
   LINE_REMARKS_OPTIONS,
   MATERIAL_SECTOR_OPTIONS,
@@ -18,28 +19,35 @@ import {
   buildSkuImportTemplateXls,
   buildSkuInventoryTsv,
   buildUnifiedBomMaterialList,
+  classifyIngredientKind,
+  computeBomStockPlan,
   computeSkuSummaries,
   countRecordsUsingPlant,
   filterUnifiedBomMaterials,
+  findMatchingBomForProduct,
   findMatchingExistingSku,
   formatBags,
   formatKg,
   formatSupplierTagForSector,
+  getBomTypeMeta,
   getConfiguredWorkspacePlants,
+  getIngredientKindMeta,
+  inferBomType,
   inferMaterialSector,
   inferMovementTag,
   parseBulkSkuCsv,
   resolveWorkspacePlants,
   sanitizePlantName,
+  stripBomTypeTag,
   todayIsoDate,
   validateSelectiveResetInput
-} from "./operations.js?v=20261217b";
+} from "./operations.js?v=20261221a";
 import {
   canvasToBlob,
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261217b";
+} from "./snapshot.js?v=20261221a";
 
 function getPlantOptions(state, currentValue = "") {
   const base = resolveWorkspacePlants(state || {});
@@ -2427,7 +2435,36 @@ export function openScheduleModal(state, { schedule = null, prefillSku = null, p
   );
 }
 
-export function openCompleteScheduleModal(schedule, actions) {
+function renderBomDeductionPreviewHtml(bom, batchKg, rawMaterials, checkboxName = "deductFromBom", checked = true) {
+  if (!bom) {
+    return `<div style="font-size:11.5px; color:var(--muted); padding:6px 10px; border:1px dashed var(--border); border-radius:8px;">No matching Finished Goods BOM saved for this product yet. Raw materials stock will not be auto-deducted.</div>`;
+  }
+  const plan = computeBomStockPlan({ bom, batchWeightKg: Math.max(0.1, Number(batchKg || 1)), rawMaterials });
+  const chips = plan.deductions
+    .slice(0, 12)
+    .map((d) => {
+      const km = getIngredientKindMeta(d.kind);
+      const warn = d.missingInInventory ? " (not in stock)" : d.shortageKg > 0.005 ? ` (short ${formatKg(d.shortageKg)} kg)` : "";
+      return `<span class="pill ${km.pillClass}" style="padding:2px 7px; font-size:10.5px;">${escapeAttr(km.shortLabel)} ${escapeAttr(d.materialName)}: -${formatKg(d.requiredKg)} kg${escapeAttr(warn)}</span>`;
+    })
+    .join("");
+  const extraCount = Math.max(0, plan.deductions.length - 12);
+  return `
+    <div class="bom-deduct-box ${plan.hasMissingOrShort ? "has-warning" : ""}">
+      <label style="display:flex; align-items:center; gap:8px; margin:0; font-size:12.5px; font-weight:700; cursor:pointer;">
+        <input type="checkbox" name="${escapeAttr(checkboxName)}" ${checked ? "checked" : ""} />
+        <span>Deduct ${plan.matchedCount} matched BOM ingredient(s) from Materials stock (${formatKg(plan.totalRequiredKg)} kg total)</span>
+      </label>
+      <div class="bom-deduct-preview">${chips}${extraCount > 0 ? `<span class="pill pill-neutral" style="font-size:10.5px;">+${extraCount} more</span>` : ""}</div>
+      ${plan.hasMissingOrShort ? `<div style="font-size:11px; color:#92400e;">Some ingredients are missing or short — matched items will deduct down to 0 kg minimum.</div>` : ""}
+    </div>
+  `;
+}
+
+export function openCompleteScheduleModal(schedule, actions, state = null) {
+  const matchedBom = state
+    ? findMatchingBomForProduct(state.boms || [], schedule.productName, schedule.section, "FINISHED_GOODS")
+    : null;
   openModal(
     `Complete Run & Log Batch • ${schedule.productName}`,
     `
@@ -2455,21 +2492,34 @@ export function openCompleteScheduleModal(schedule, actions) {
             <input name="remarks" value="${escapeAttr(schedule.lineRemarks)}" />
           </div>
         </div>
+        <div id="complete-sched-bom-preview">
+          ${state ? renderBomDeductionPreviewHtml(matchedBom, schedule.expectedWeightKg, state.rawMaterials || [], "deductFromBom", Boolean(matchedBom)) : ""}
+        </div>
         <button type="submit" class="btn btn-primary">Complete &amp; Post Batch</button>
       </form>
     `,
     (root) => {
       const form = root.querySelector("#complete-sched-form");
+      const previewEl = root.querySelector("#complete-sched-bom-preview");
+      const refreshPreview = () => {
+        if (!state || !previewEl) return;
+        const wasChecked = form.deductFromBom ? form.deductFromBom.checked : Boolean(matchedBom);
+        const batchKg = Math.max(0.1, Number(form.actualRecoveredKg.value || schedule.expectedWeightKg || 1));
+        previewEl.innerHTML = renderBomDeductionPreviewHtml(matchedBom, batchKg, state.rawMaterials || [], "deductFromBom", wasChecked);
+      };
       form.bagsProduced.oninput = () => {
         form.actualRecoveredKg.value = Number(form.bagsProduced.value || 1) * Number(schedule.bagWeightKg || 25);
+        refreshPreview();
       };
+      form.actualRecoveredKg.oninput = refreshPreview;
       form.onsubmit = async (e) => {
         e.preventDefault();
         await actions.completeScheduleRun(schedule, {
           date: form.date.value,
           bagsProduced: form.bagsProduced.value,
           actualRecoveredKg: form.actualRecoveredKg.value,
-          remarks: form.remarks.value
+          remarks: form.remarks.value,
+          deductFromBom: Boolean(matchedBom && form.deductFromBom?.checked)
         });
       };
     }
@@ -2487,6 +2537,9 @@ export function openBatchModal(state, existingBatch, actions) {
     actualRecoveredKg: 60 * (state.skus[0]?.standardBagWeightKg || 25),
     remarks: state.skus[0]?.defaultRemarks || LINE_REMARKS_OPTIONS[0]
   };
+  const initialBom = !isEdit
+    ? findMatchingBomForProduct(state.boms || [], b.productName, b.section, "FINISHED_GOODS")
+    : null;
 
   openModal(
     isEdit ? `Edit Batch • ${b.productName}` : "Log Production Batch",
@@ -2529,13 +2582,28 @@ export function openBatchModal(state, existingBatch, actions) {
             <datalist id="batch-rem-dl">${LINE_REMARKS_OPTIONS.map((r) => `<option value="${escapeAttr(r)}"></option>`).join("")}</datalist>
           </div>
         </div>
+        ${!isEdit ? `<div id="batch-bom-preview">${renderBomDeductionPreviewHtml(initialBom, b.actualRecoveredKg, state.rawMaterials || [], "deductFromBom", Boolean(initialBom))}</div>` : ""}
         <button type="submit" class="btn btn-primary">${isEdit ? "Save Batch Changes" : "Save Batch"}</button>
       </form>
     `,
     (root) => {
       const form = root.querySelector("#batch-form");
+      const bomPreviewEl = root.querySelector("#batch-bom-preview");
+      const refreshBomPreview = () => {
+        if (isEdit || !bomPreviewEl) return;
+        const matched = findMatchingBomForProduct(
+          state.boms || [],
+          form.productName.value,
+          form.section.value,
+          "FINISHED_GOODS"
+        );
+        const wasChecked = form.deductFromBom ? form.deductFromBom.checked : Boolean(matched);
+        const batchKg = Math.max(0.1, Number(form.actualRecoveredKg.value || 1));
+        bomPreviewEl.innerHTML = renderBomDeductionPreviewHtml(matched, batchKg, state.rawMaterials || [], "deductFromBom", wasChecked);
+      };
       const recalc = () => {
         form.actualRecoveredKg.value = Number(form.bagsProduced.value || 0) * Number(form.bagWeightKg.value || 25);
+        refreshBomPreview();
       };
       form.productName.onchange = () => {
         const sku = state.skus.find((s) => s.productName === form.productName.value);
@@ -2544,12 +2612,16 @@ export function openBatchModal(state, existingBatch, actions) {
           form.bagWeightKg.value = sku.standardBagWeightKg;
           if (!isEdit) form.remarks.value = sku.defaultRemarks || LINE_REMARKS_OPTIONS[0];
           recalc();
+        } else {
+          refreshBomPreview();
         }
       };
+      form.section.onchange = refreshBomPreview;
       wireSkuSearchField(root, "batch", state.skus, form);
       if (!isEdit) {
         form.bagsProduced.oninput = recalc;
         form.bagWeightKg.oninput = recalc;
+        form.actualRecoveredKg.oninput = refreshBomPreview;
       }
       form.onsubmit = async (e) => {
         e.preventDefault();
@@ -2561,6 +2633,7 @@ export function openBatchModal(state, existingBatch, actions) {
           bagWeightKg: form.bagWeightKg.value,
           actualRecoveredKg: form.actualRecoveredKg.value,
           remarks: form.remarks.value,
+          deductFromBom: !isEdit && Boolean(form.deductFromBom?.checked),
           scheduleRunId: existingBatch?.scheduleRunId || "",
           linkedOrderIds: existingBatch?.linkedOrderIds || [],
           linkedOrderCodes: existingBatch?.linkedOrderCodes || [],
@@ -2608,21 +2681,23 @@ export function openBulkBatchModal(actions, state = null) {
 export function openRawMaterialModal(existingMat, actions, opts = {}) {
   const isEdit = Boolean(existingMat);
   const requestedSector = opts?.defaultSector || "MACRO";
+  const isLiquidPreset = !isEdit && requestedSector === "LIQUID";
   const initialSector = existingMat
     ? inferMaterialSector(existingMat).id
     : MATERIAL_SECTOR_OPTIONS.some((s) => s.id === requestedSector)
       ? requestedSector
       : "MACRO";
-  const defaultCategoryForSector =
-    initialSector === "PREMIX" || initialSector.startsWith("MICRO_")
+  const defaultCategoryForSector = isLiquidPreset
+    ? "Liquids & Oils"
+    : initialSector === "PREMIX" || initialSector === "BASEMIX" || initialSector.startsWith("MICRO_")
       ? "Premix & Additives"
       : RAW_CATEGORIES[0];
   const m = existingMat || {
     name: "",
     category: defaultCategoryForSector,
-    currentStockKg: initialSector === "PREMIX" ? 200 : 1000,
-    reorderThresholdKg: initialSector === "PREMIX" ? 50 : 300,
-    usageSharePct: initialSector === "PREMIX" ? 1 : 10,
+    currentStockKg: initialSector === "PREMIX" ? 200 : initialSector === "BASEMIX" ? 500 : 1000,
+    reorderThresholdKg: initialSector === "PREMIX" ? 50 : initialSector === "BASEMIX" ? 150 : 300,
+    usageSharePct: initialSector === "PREMIX" ? 1 : initialSector === "BASEMIX" ? 10 : 10,
     leadTimeDays: 3,
     safetyDays: 2,
     supplierName: formatSupplierTagForSector(initialSector, ""),
@@ -2630,18 +2705,41 @@ export function openRawMaterialModal(existingMat, actions, opts = {}) {
     lastRestockedDate: todayIsoDate()
   };
 
-  openModal(
-    isEdit
-      ? `Edit Raw Material • ${m.name}`
+  const modalTitle = isEdit
+    ? `Edit Material • ${m.name}`
+    : initialSector === "BASEMIX"
+      ? "Add Basemix Material"
       : initialSector === "PREMIX"
         ? "Add Premix Material"
-        : "Add Raw Material",
+        : isLiquidPreset
+          ? "Add Liquid / Oil Material"
+          : "Add Raw Material";
+  const namePlaceholder =
+    initialSector === "BASEMIX"
+      ? "e.g., Swine Grower Basemix"
+      : initialSector === "PREMIX"
+        ? "e.g., Swine Vitamin Premix"
+        : isLiquidPreset
+          ? "e.g., Coco Oil or Cane Molasses"
+          : "e.g., Whole Yellow Corn";
+  const submitLabel = isEdit
+    ? "Save Material Changes"
+    : initialSector === "BASEMIX"
+      ? "Add Basemix Material"
+      : initialSector === "PREMIX"
+        ? "Add Premix Material"
+        : isLiquidPreset
+          ? "Add Liquid Material"
+          : "Add Raw Material";
+
+  openModal(
+    modalTitle,
     `
       <form id="raw-form" class="form-grid">
         <div class="form-row-2">
           <div class="form-field">
             <label>Material Name</label>
-            <input name="name" value="${escapeAttr(m.name)}" placeholder="${initialSector === "PREMIX" ? "e.g., Swine Grower Premix" : "e.g., Whole Yellow Corn"}" required />
+            <input name="name" value="${escapeAttr(m.name)}" placeholder="${escapeAttr(namePlaceholder)}" required />
           </div>
           <div class="form-field">
             <label>Material Group / Sector</label>
@@ -2661,7 +2759,7 @@ export function openRawMaterialModal(existingMat, actions, opts = {}) {
           </div>
           <div class="form-field">
             <label>Sector / Supplier Tag</label>
-            <input name="supplierName" value="${escapeAttr(m.supplierName || "")}" placeholder="e.g., Premix Materials or Micro • Fast Moving" />
+            <input name="supplierName" value="${escapeAttr(m.supplierName || "")}" placeholder="e.g., Basemix Materials, Premix Materials, Micro • Fast Moving" />
           </div>
         </div>
         <div class="form-row-2">
@@ -2697,7 +2795,7 @@ export function openRawMaterialModal(existingMat, actions, opts = {}) {
         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
           <label style="font-size:13px;"><input type="checkbox" name="alertsEnabled" ${m.alertsEnabled !== false ? "checked" : ""} /> Alerts Enabled</label>
         </div>
-        <button type="submit" class="btn btn-primary">${isEdit ? "Save Material Changes" : initialSector === "PREMIX" ? "Add Premix Material" : "Add Raw Material"}</button>
+        <button type="submit" class="btn btn-primary">${submitLabel}</button>
       </form>
     `,
     (root) => {
@@ -2706,7 +2804,7 @@ export function openRawMaterialModal(existingMat, actions, opts = {}) {
       if (sectorSel) {
         sectorSel.onchange = () => {
           const nextSec = sectorSel.value;
-          if (!isEdit && nextSec === "PREMIX") {
+          if (!isEdit && (nextSec === "PREMIX" || nextSec === "BASEMIX")) {
             form.category.value = "Premix & Additives";
           } else if (!isEdit && nextSec === "MACRO" && form.category.value === "Premix & Additives") {
             form.category.value = RAW_CATEGORIES[0];
@@ -2769,9 +2867,14 @@ export function openAdjustRawModal(mat, actions) {
   );
 }
 
-export function openBomModal(state, existingBom, actions) {
+export function openBomModal(state, existingBom, actions, opts = {}) {
   const isEdit = Boolean(existingBom?.id);
   const stagedNewMaterials = [];
+  let selectedBomType = existingBom
+    ? inferBomType(existingBom)
+    : opts?.defaultBomType && ["PREMIX", "BASEMIX", "FINISHED_GOODS"].includes(opts.defaultBomType)
+      ? opts.defaultBomType
+      : "FINISHED_GOODS";
 
   const initialPool = buildUnifiedBomMaterialList({
     rawMaterials: state.rawMaterials || [],
@@ -2779,19 +2882,42 @@ export function openBomModal(state, existingBom, actions) {
     existingBom,
     draftLines: []
   });
-  const b = existingBom || {
-    productName: state.skus[0]?.productName || "",
-    section: defaultPlantForState(state, state.skus[0]?.section),
-    batchBaseKg: 1000,
-    yieldLossPct: 1.5,
-    notes: "",
-    lines: initialPool.slice(0, 2).map((m) => ({
-      materialId: m.id,
-      materialName: m.name,
-      category: m.category,
-      inclusionPct: 25
-    }))
-  };
+
+  const existingPremixNames = Array.from(
+    new Set([
+      ...(state.rawMaterials || []).filter((m) => inferMaterialSector(m).isPremix).map((m) => m.name),
+      ...(state.boms || []).filter((x) => inferBomType(x) === "PREMIX").map((x) => x.productName)
+    ])
+  ).filter(Boolean).sort((a, b) => a.localeCompare(b));
+
+  const existingBasemixNames = Array.from(
+    new Set([
+      ...(state.rawMaterials || []).filter((m) => inferMaterialSector(m).isBasemix).map((m) => m.name),
+      ...(state.boms || []).filter((x) => inferBomType(x) === "BASEMIX").map((x) => x.productName)
+    ])
+  ).filter(Boolean).sort((a, b) => a.localeCompare(b));
+
+  const defaultBatchBase =
+    selectedBomType === "PREMIX" ? 100 : selectedBomType === "BASEMIX" ? 500 : 1000;
+
+  const b = existingBom
+    ? {
+        ...existingBom,
+        notes: stripBomTypeTag(existingBom.notes)
+      }
+    : {
+        productName: selectedBomType === "FINISHED_GOODS" ? state.skus[0]?.productName || "" : "",
+        section: defaultPlantForState(state, state.skus[0]?.section),
+        batchBaseKg: defaultBatchBase,
+        yieldLossPct: 1.5,
+        notes: "",
+        lines: initialPool.slice(0, 2).map((m) => ({
+          materialId: m.id,
+          materialName: m.name,
+          category: m.category,
+          inclusionPct: 25
+        }))
+      };
   let draftLines = (
     b.lines && b.lines.length
       ? b.lines
@@ -2805,25 +2931,43 @@ export function openBomModal(state, existingBom, actions) {
         ]
   ).map((l) => ({ ...l }));
 
-  const getUnifiedMaterials = () =>
-    buildUnifiedBomMaterialList({
+  const getCurrentOutputName = (form) => {
+    if (!form) return String(b.productName || "").trim();
+    if (selectedBomType === "FINISHED_GOODS") {
+      return String(form.productName?.value || "").trim();
+    }
+    return String(form.mixName?.value || "").trim();
+  };
+
+  const getUnifiedMaterials = (formRef = null) => {
+    const base = buildUnifiedBomMaterialList({
       rawMaterials: state.rawMaterials || [],
       boms: state.boms || [],
       existingBom,
       draftLines,
       extraMaterials: stagedNewMaterials
     });
+    if (selectedBomType === "PREMIX" || selectedBomType === "BASEMIX") {
+      const selfLower = getCurrentOutputName(formRef).toLowerCase();
+      if (selfLower) {
+        return base.filter((m) => m.name.toLowerCase() !== selfLower);
+      }
+    }
+    return base;
+  };
 
   const matOptions = (selectedName, unifiedMaterials) => {
     const selectedClean = String(selectedName || "").trim();
     const byLower = new Map(unifiedMaterials.map((m) => [m.name.toLowerCase(), m]));
     const list = [...unifiedMaterials];
     if (selectedClean && !byLower.has(selectedClean.toLowerCase())) {
+      const kindMeta = getIngredientKindMeta({ name: selectedClean });
       list.unshift({
         id: "",
         name: selectedClean,
         category: RAW_CATEGORIES[0],
         sector: inferMaterialSector({ name: selectedClean }),
+        ingredientKind: kindMeta.id,
         movementTag: "CUSTOM",
         defaultInclusionPct: 1,
         currentStockKg: 0,
@@ -2833,20 +2977,53 @@ export function openBomModal(state, existingBom, actions) {
     }
     return list
       .map((m) => {
+        const km = getIngredientKindMeta(m.ingredientKind || m);
         const tag = m.inInventory ? `Added • ${formatKg(m.currentStockKg)} kg` : m.sourceLabel;
-        return `<option value="${escapeAttr(m.name)}" ${m.name.toLowerCase() === selectedClean.toLowerCase() ? "selected" : ""}>${escapeAttr(m.name)} (${escapeAttr(tag)})</option>`;
+        return `<option value="${escapeAttr(m.name)}" ${m.name.toLowerCase() === selectedClean.toLowerCase() ? "selected" : ""}>[${km.shortLabel}] ${escapeAttr(m.name)} (${escapeAttr(tag)})</option>`;
       })
       .join("");
   };
 
+  const initialMeta = getBomTypeMeta(selectedBomType);
   openModal(
-    isEdit ? `Edit BOM Formula • ${b.productName}` : "Create Feed BOM Formula",
+    isEdit ? `Edit ${initialMeta.label} • ${b.productName}` : `Create ${initialMeta.label}`,
     `
       <form id="bom-form" class="form-grid">
+        <div class="form-field">
+          <label>Production Stage / BOM Type</label>
+          <div id="bom-type-selector" class="bom-type-selector">
+            <button type="button" class="bom-type-option ${selectedBomType === "PREMIX" ? "active-premix" : ""}" data-bom-type-opt="PREMIX">
+              <strong><span class="pill pill-premix" style="padding:1px 6px; font-size:9.5px;">STAGE 1</span> Premix BOM</strong>
+              <span>Raw &amp; micro → Premix stock</span>
+            </button>
+            <button type="button" class="bom-type-option ${selectedBomType === "BASEMIX" ? "active-basemix" : ""}" data-bom-type-opt="BASEMIX">
+              <strong><span class="pill pill-basemix" style="padding:1px 6px; font-size:9.5px;">STAGE 2</span> Basemix BOM</strong>
+              <span>Raw, liquids &amp; premix → Basemix stock</span>
+            </button>
+            <button type="button" class="bom-type-option ${selectedBomType === "FINISHED_GOODS" ? "active-fg" : ""}" data-bom-type-opt="FINISHED_GOODS">
+              <strong><span class="pill pill-fg" style="padding:1px 6px; font-size:9.5px;">STAGE 3</span> Finished Goods</strong>
+              <span>Raw, liquids &amp; basemix → Finished SKU</span>
+            </button>
+          </div>
+        </div>
         <div class="form-row-2">
           <div class="form-field">
-            <label>Feed Product (SKU)</label>
-            ${renderSkuSearchField({ idPrefix: "bom", skus: state.skus, selectedProduct: b.productName })}
+            <div id="bom-fg-target-wrap" class="${selectedBomType === "FINISHED_GOODS" ? "" : "hidden"}">
+              <label>Feed Product (SKU)</label>
+              ${renderSkuSearchField({ idPrefix: "bom", skus: state.skus, selectedProduct: b.productName })}
+            </div>
+            <div id="bom-mix-target-wrap" class="${selectedBomType === "FINISHED_GOODS" ? "hidden" : ""}">
+              <label id="bom-mix-name-label">${selectedBomType === "BASEMIX" ? "Basemix Output Name *" : "Premix Output Name *"}</label>
+              <input name="mixName" id="bom-mix-name-input" value="${selectedBomType === "FINISHED_GOODS" ? "" : escapeAttr(b.productName)}" list="bom-mix-name-dl" placeholder="${selectedBomType === "BASEMIX" ? "e.g., Swine Grower Basemix" : "e.g., Swine Vitamin Premix"}" autocomplete="off" />
+              <datalist id="bom-mix-name-dl">
+                ${(selectedBomType === "BASEMIX" ? existingBasemixNames : existingPremixNames)
+                  .map((nm) => `<option value="${escapeAttr(nm)}"></option>`)
+                  .join("")}
+              </datalist>
+              <div id="bom-mix-sync-hint" style="font-size:11px; color:var(--muted); margin-top:3px;">
+                Saving auto-syncs this ${selectedBomType === "BASEMIX" ? "Basemix" : "Premix"} into Materials so it is immediately selectable in ${selectedBomType === "BASEMIX" ? "Finished Goods" : "Basemix & Finished Goods"} BOMs.
+              </div>
+            </div>
           </div>
           <div class="form-field">
             <label>Plant Section</label>
@@ -2870,9 +3047,10 @@ export function openBomModal(state, existingBom, actions) {
             <label style="margin:0;">Ingredient Lines (<span id="bom-total-pct">0</span>%)</label>
             <div class="bom-toolbar-actions">
               <button id="bom-pick-materials-btn" type="button" class="btn btn-sm">Pick Materials (${initialPool.length})</button>
-              <button id="bom-new-mat-btn" type="button" class="btn btn-sm">+ New Material</button>
+              <button id="bom-new-mat-btn" type="button" class="btn btn-sm">+ New Raw</button>
               <button id="bom-new-premix-btn" type="button" class="btn btn-sm">+ New Premix</button>
-              <button id="bom-add-all-btn" type="button" class="btn btn-sm">+ Add All Materials (${initialPool.length})</button>
+              <button id="bom-new-basemix-btn" type="button" class="btn btn-sm">+ New Basemix</button>
+              <button id="bom-add-all-btn" type="button" class="btn btn-sm">+ Add All (${initialPool.length})</button>
               <button id="bom-add-line-btn" type="button" class="btn btn-sm">+ Add Row</button>
               <button id="bom-balance-btn" type="button" class="btn btn-sm hidden">Scale to 100%</button>
             </div>
@@ -2880,13 +3058,13 @@ export function openBomModal(state, existingBom, actions) {
 
           <div id="bom-new-mat-drawer" class="sku-csv-dropzone hidden" style="margin-top:8px; padding:10px 12px;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-              <strong style="font-size:12px;">Add New Raw / Premix Material (Saves to Inventory &amp; Future BOMs)</strong>
+              <strong style="font-size:12px;">Add New Raw / Liquid / Premix / Basemix (Saves to Inventory &amp; Future BOMs)</strong>
               <button id="bom-new-mat-close-btn" type="button" class="btn btn-sm">Hide</button>
             </div>
             <div class="form-row-2">
               <div class="form-field">
                 <label for="bom-nm-name">Material Name *</label>
-                <input id="bom-nm-name" type="text" placeholder="e.g., Swine Grower Premix or Fish Meal 60%" />
+                <input id="bom-nm-name" type="text" placeholder="e.g., Grower Basemix, Swine Premix, or Coco Oil" />
               </div>
               <div class="form-field">
                 <label for="bom-nm-sector">Material Group / Sector</label>
@@ -2904,7 +3082,7 @@ export function openBomModal(state, existingBom, actions) {
               </div>
               <div class="form-field">
                 <label for="bom-nm-supplier">Supplier / Sector Note</label>
-                <input id="bom-nm-supplier" type="text" placeholder="e.g., Premix Materials or Micro • Fast Moving" />
+                <input id="bom-nm-supplier" type="text" placeholder="e.g., Basemix Materials or Premix Materials" />
               </div>
             </div>
             <div class="form-row-2">
@@ -2930,12 +3108,12 @@ export function openBomModal(state, existingBom, actions) {
 
           <div id="bom-picker-drawer" class="sku-search-panel hidden" style="margin-top:8px;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-              <strong style="font-size:12px;">Pick Materials (Includes Existing, Added &amp; Catalog)</strong>
+              <strong style="font-size:12px;">Pick Ingredients (Raw, Liquids, Premix, Basemix &amp; Catalog)</strong>
               <button id="bom-picker-close-btn" type="button" class="btn btn-sm">Done</button>
             </div>
             <div id="bom-picker-chips" class="chip-row" style="margin:0;"></div>
             <div class="form-row-2">
-              <input id="bom-picker-search" type="search" placeholder="Search existing, added, or catalog materials..." />
+              <input id="bom-picker-search" type="search" placeholder="Search raw, liquid, premix, basemix..." />
               <input id="bom-picker-pct" type="number" step="0.1" min="0.01" max="100" placeholder="Optional % override (blank = default)" />
             </div>
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -2955,18 +3133,28 @@ export function openBomModal(state, existingBom, actions) {
           <label>Formula Notes</label>
           <input name="notes" value="${escapeAttr(b.notes || "")}" placeholder="Optional formulation notes" />
         </div>
-        <button type="submit" class="btn btn-primary">Save BOM Formula</button>
+        <button id="bom-submit-btn" type="submit" class="btn btn-primary">Save ${escapeAttr(initialMeta.label)}</button>
       </form>
     `,
     (root) => {
       root.querySelector(".modal")?.classList.add("modal-wide");
       const form = root.querySelector("#bom-form");
+      const fgTargetWrap = root.querySelector("#bom-fg-target-wrap");
+      const mixTargetWrap = root.querySelector("#bom-mix-target-wrap");
+      const mixNameLabel = root.querySelector("#bom-mix-name-label");
+      const mixNameInp = root.querySelector("#bom-mix-name-input");
+      const mixNameDl = root.querySelector("#bom-mix-name-dl");
+      const mixSyncHint = root.querySelector("#bom-mix-sync-hint");
+      const submitBtn = root.querySelector("#bom-submit-btn");
+      const modalTitleEl = root.querySelector(".modal-head h3");
+
       const linesBox = root.querySelector("#bom-lines-box");
       const totalLabel = root.querySelector("#bom-total-pct");
       const indicatorEl = root.querySelector("#bom-total-indicator");
       const pickBtn = root.querySelector("#bom-pick-materials-btn");
       const newMatBtn = root.querySelector("#bom-new-mat-btn");
       const newPremixBtn = root.querySelector("#bom-new-premix-btn");
+      const newBasemixBtn = root.querySelector("#bom-new-basemix-btn");
       const addAllBtn = root.querySelector("#bom-add-all-btn");
       const balanceBtn = root.querySelector("#bom-balance-btn");
 
@@ -2980,12 +3168,48 @@ export function openBomModal(state, existingBom, actions) {
       const nmSupplierInp = root.querySelector("#bom-nm-supplier");
       const nmSaveBtn = root.querySelector("#bom-new-mat-save-btn");
 
+      const syncBomTypeUi = () => {
+        const meta = getBomTypeMeta(selectedBomType);
+        root.querySelectorAll("[data-bom-type-opt]").forEach((btn) => {
+          const t = btn.dataset.bomTypeOpt;
+          btn.classList.remove("active-premix", "active-basemix", "active-fg");
+          if (t === selectedBomType) {
+            btn.classList.add(t === "PREMIX" ? "active-premix" : t === "BASEMIX" ? "active-basemix" : "active-fg");
+          }
+        });
+        const isFg = selectedBomType === "FINISHED_GOODS";
+        fgTargetWrap.classList.toggle("hidden", !isFg);
+        mixTargetWrap.classList.toggle("hidden", isFg);
+        if (!isFg) {
+          mixNameLabel.textContent = selectedBomType === "BASEMIX" ? "Basemix Output Name *" : "Premix Output Name *";
+          mixNameInp.placeholder = selectedBomType === "BASEMIX" ? "e.g., Swine Grower Basemix" : "e.g., Swine Vitamin Premix";
+          const optsList = selectedBomType === "BASEMIX" ? existingBasemixNames : existingPremixNames;
+          mixNameDl.innerHTML = optsList.map((nm) => `<option value="${escapeAttr(nm)}"></option>`).join("");
+          mixSyncHint.textContent =
+            selectedBomType === "BASEMIX"
+              ? "Saving auto-syncs this Basemix into Materials so it is immediately selectable in Finished Goods BOMs."
+              : "Saving auto-syncs this Premix into Materials so it is immediately selectable in Basemix & Finished Goods BOMs.";
+          if (!isEdit && [100, 500, 1000].includes(Number(form.batchBaseKg.value))) {
+            form.batchBaseKg.value = selectedBomType === "PREMIX" ? 100 : 500;
+          }
+        } else if (!isEdit && [100, 500].includes(Number(form.batchBaseKg.value))) {
+          form.batchBaseKg.value = 1000;
+        }
+        submitBtn.textContent = `Save ${meta.label}`;
+        if (modalTitleEl && !isEdit) modalTitleEl.textContent = `Create ${meta.label}`;
+        renderLines();
+      };
+
       const openNewMaterialDrawer = (presetSector = null) => {
         if (presetSector && nmSectorSel) {
           nmSectorSel.value = presetSector;
-          if (presetSector === "PREMIX") {
+          if (presetSector === "BASEMIX") {
             nmCatSel.value = "Premix & Additives";
-            if (!nmSupplierInp.value.trim()) nmSupplierInp.value = "Premix Materials";
+            nmSupplierInp.value = "Basemix Materials";
+            if (!nmPctInp.value || Number(nmPctInp.value) === 5) nmPctInp.value = "10";
+          } else if (presetSector === "PREMIX") {
+            nmCatSel.value = "Premix & Additives";
+            nmSupplierInp.value = "Premix Materials";
             if (!nmPctInp.value || Number(nmPctInp.value) === 5) nmPctInp.value = "1";
           } else if (presetSector === "MACRO" && nmCatSel.value === "Premix & Additives") {
             nmCatSel.value = RAW_CATEGORIES[0];
@@ -2999,7 +3223,7 @@ export function openBomModal(state, existingBom, actions) {
       if (nmSectorSel) {
         nmSectorSel.onchange = () => {
           const sec = nmSectorSel.value;
-          if (sec === "PREMIX") {
+          if (sec === "PREMIX" || sec === "BASEMIX") {
             nmCatSel.value = "Premix & Additives";
           } else if (sec === "MACRO" && nmCatSel.value === "Premix & Additives") {
             nmCatSel.value = RAW_CATEGORIES[0];
@@ -3017,11 +3241,22 @@ export function openBomModal(state, existingBom, actions) {
       const pickerAddSelBtn = root.querySelector("#bom-picker-add-selected-btn");
       const pickerAddVisBtn = root.querySelector("#bom-picker-add-visible-btn");
 
-      let pickerSource = "all"; // all | added | catalog | macro | micro | premix
+      let pickerSource = "all"; // all | added | catalog | macro | micro | liquid | premix | basemix
       let pickerQuery = "";
       const pickerSelectedLower = new Set();
       let activeMatSearchIdx = null;
       let activeMatSearchQuery = "";
+
+      const matchesPickerSource = (m, src) => {
+        if (src === "added") return m.inInventory;
+        if (src === "catalog") return !m.inInventory;
+        if (src === "macro") return !m.sector.isMicro && !m.sector.isPremix && !m.sector.isBasemix;
+        if (src === "micro") return m.sector.isMicro;
+        if (src === "liquid") return (m.ingredientKind || classifyIngredientKind(m)) === "LIQUID";
+        if (src === "premix") return m.sector.isPremix;
+        if (src === "basemix") return m.sector.isBasemix;
+        return true;
+      };
 
       const appendUnifiedMaterial = (mat, pctOverride = null) => {
         if (!mat) return;
@@ -3033,31 +3268,35 @@ export function openBomModal(state, existingBom, actions) {
           materialName: mat.name,
           category: mat.category || RAW_CATEGORIES[0],
           inclusionPct: pct,
-          notes: mat.movementTag || ""
+          notes: mat.sector?.isBasemix ? "Basemix Materials" : mat.sector?.isPremix ? "Premix Materials" : mat.movementTag || ""
         });
       };
 
       const renderPicker = () => {
         if (pickerDrawer.classList.contains("hidden")) return;
-        const unifiedMaterials = getUnifiedMaterials();
+        const unifiedMaterials = getUnifiedMaterials(form);
         const usedLower = new Set(draftLines.map((l) => String(l.materialName || "").trim().toLowerCase()));
 
         const counts = {
           all: unifiedMaterials.length,
-          added: unifiedMaterials.filter((m) => m.inInventory).length,
-          catalog: unifiedMaterials.filter((m) => !m.inInventory).length,
-          macro: unifiedMaterials.filter((m) => !m.sector.isMicro && !m.sector.isPremix).length,
-          micro: unifiedMaterials.filter((m) => m.sector.isMicro).length,
-          premix: unifiedMaterials.filter((m) => m.sector.isPremix).length
+          added: unifiedMaterials.filter((m) => matchesPickerSource(m, "added")).length,
+          catalog: unifiedMaterials.filter((m) => matchesPickerSource(m, "catalog")).length,
+          macro: unifiedMaterials.filter((m) => matchesPickerSource(m, "macro")).length,
+          micro: unifiedMaterials.filter((m) => matchesPickerSource(m, "micro")).length,
+          liquid: unifiedMaterials.filter((m) => matchesPickerSource(m, "liquid")).length,
+          premix: unifiedMaterials.filter((m) => matchesPickerSource(m, "premix")).length,
+          basemix: unifiedMaterials.filter((m) => matchesPickerSource(m, "basemix")).length
         };
 
         pickerChipsEl.innerHTML = [
           ["all", `All (${counts.all})`],
-          ["added", `Existing / Added (${counts.added})`],
-          ["catalog", `Catalog (${counts.catalog})`],
-          ["macro", `Macro (${counts.macro})`],
+          ["added", `In Stock (${counts.added})`],
+          ["macro", `Raw / Macro (${counts.macro})`],
           ["micro", `Micro (${counts.micro})`],
-          ["premix", `Premix (${counts.premix})`]
+          ["liquid", `Liquids (${counts.liquid})`],
+          ["premix", `Premix (${counts.premix})`],
+          ["basemix", `Basemix (${counts.basemix})`],
+          ["catalog", `Catalog (${counts.catalog})`]
         ]
           .map(
             ([id, label]) =>
@@ -3074,17 +3313,14 @@ export function openBomModal(state, existingBom, actions) {
 
         const ql = pickerQuery.trim().toLowerCase();
         const filtered = unifiedMaterials.filter((m) => {
-          if (pickerSource === "added" && !m.inInventory) return false;
-          if (pickerSource === "catalog" && m.inInventory) return false;
-          if (pickerSource === "macro" && (m.sector.isMicro || m.sector.isPremix)) return false;
-          if (pickerSource === "micro" && !m.sector.isMicro) return false;
-          if (pickerSource === "premix" && !m.sector.isPremix) return false;
+          if (!matchesPickerSource(m, pickerSource)) return false;
           if (!ql) return true;
           return (
             m.name.toLowerCase().includes(ql) ||
             m.category.toLowerCase().includes(ql) ||
             m.movementTag.toLowerCase().includes(ql) ||
-            m.sourceLabel.toLowerCase().includes(ql)
+            m.sourceLabel.toLowerCase().includes(ql) ||
+            String(m.ingredientKind || "").toLowerCase().includes(ql)
           );
         });
 
@@ -3105,12 +3341,16 @@ export function openBomModal(state, existingBom, actions) {
                 const key = m.name.toLowerCase();
                 const inBom = usedLower.has(key);
                 const checked = inBom || pickerSelectedLower.has(key);
+                const km = getIngredientKindMeta(m.ingredientKind || m);
                 return `
                   <div class="bom-picker-item ${inBom ? "is-added" : checked ? "is-checked" : ""}">
                     <label style="display:flex; align-items:center; gap:8px; flex:1; cursor:${inBom ? "default" : "pointer"}; margin:0;">
                       <input type="checkbox" data-picker-chk="${escapeAttr(key)}" ${checked ? "checked" : ""} ${inBom ? "disabled" : ""} />
-                      <div style="display:grid; gap:1px;">
-                        <span style="font-weight:700; font-size:12px;">${escapeAttr(m.name)}</span>
+                      <div style="display:grid; gap:2px;">
+                        <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+                          <span class="pill ${km.pillClass}" style="padding:1px 6px; font-size:9.5px;">${escapeAttr(km.shortLabel)}</span>
+                          <span style="font-weight:700; font-size:12px;">${escapeAttr(m.name)}</span>
+                        </div>
                         <span style="font-size:11px; color:var(--muted);">${escapeAttr(m.movementTag)} • ${escapeAttr(m.category)} • ${escapeAttr(m.sourceLabel)}</span>
                       </div>
                     </label>
@@ -3125,17 +3365,22 @@ export function openBomModal(state, existingBom, actions) {
               .join("")
           : `<div class="sku-search-empty">
               ${
-                pickerSource === "premix" && !pickerQuery.trim()
-                  ? `No Premix Materials added yet.`
-                  : `No materials match "${escapeAttr(pickerQuery)}".`
+                pickerSource === "basemix" && !pickerQuery.trim()
+                  ? `No Basemix Materials added yet. Create a Basemix BOM first or add one below.`
+                  : pickerSource === "premix" && !pickerQuery.trim()
+                    ? `No Premix Materials added yet.`
+                    : `No materials match "${escapeAttr(pickerQuery)}".`
               }
               <div style="margin-top:8px;">
-                <button type="button" class="btn btn-primary btn-sm" data-picker-new-premix="1">+ Add New ${pickerSource === "premix" ? "Premix " : ""}Material</button>
+                <button type="button" class="btn btn-primary btn-sm" data-picker-new-item="1">+ Add New ${
+                  pickerSource === "basemix" ? "Basemix " : pickerSource === "premix" ? "Premix " : ""
+                }Material</button>
               </div>
             </div>`;
 
-        pickerListEl.querySelectorAll("[data-picker-new-premix]").forEach((btn) => {
-          btn.onclick = () => openNewMaterialDrawer(pickerSource === "premix" ? "PREMIX" : null);
+        pickerListEl.querySelectorAll("[data-picker-new-item]").forEach((btn) => {
+          btn.onclick = () =>
+            openNewMaterialDrawer(pickerSource === "basemix" ? "BASEMIX" : pickerSource === "premix" ? "PREMIX" : null);
         });
 
         pickerListEl.querySelectorAll("[data-picker-chk]").forEach((chk) => {
@@ -3150,7 +3395,7 @@ export function openBomModal(state, existingBom, actions) {
         pickerListEl.querySelectorAll("[data-picker-quick]").forEach((btn) => {
           btn.onclick = () => {
             const k = btn.dataset.pickerQuick;
-            const mat = getUnifiedMaterials().find((m) => m.name.toLowerCase() === k);
+            const mat = getUnifiedMaterials(form).find((m) => m.name.toLowerCase() === k);
             if (!mat) return;
             const rawPct = Number(pickerPctInp.value);
             const pctOverride = pickerPctInp.value.trim() && Number.isFinite(rawPct) && rawPct > 0 ? rawPct : null;
@@ -3162,16 +3407,18 @@ export function openBomModal(state, existingBom, actions) {
       };
 
       const updateTotal = () => {
-        const unifiedMaterials = getUnifiedMaterials();
+        const unifiedMaterials = getUnifiedMaterials(form);
         const unifiedByLower = new Map(unifiedMaterials.map((m) => [m.name.toLowerCase(), m]));
         const batchBaseKg = Math.max(1, Number(form.batchBaseKg.value || 1000));
         const totalPct = draftLines.reduce((s, l) => s + Number(l.inclusionPct || 0), 0);
         const totalBatchReqKg = (totalPct / 100) * batchBaseKg;
 
         const seenNames = new Set();
-        let macroCount = 0;
+        let rawCount = 0;
         let microCount = 0;
+        let liquidCount = 0;
         let premixCount = 0;
+        let basemixCount = 0;
         let inventoryMatchedCount = 0;
         let catalogNewCount = 0;
         let totalInventoryStockKg = 0;
@@ -3181,10 +3428,14 @@ export function openBomModal(state, existingBom, actions) {
           const clean = String(l.materialName || "").trim();
           const key = clean.toLowerCase();
           const meta = unifiedByLower.get(key);
-          const sector = meta?.sector || inferMaterialSector({ name: clean, category: l.category, supplierName: l.notes });
-          if (sector.isPremix) premixCount += 1;
+          const proxy = meta || { name: clean, category: l.category, supplierName: l.notes };
+          const kind = meta?.ingredientKind || classifyIngredientKind(proxy);
+          const sector = meta?.sector || inferMaterialSector(proxy);
+          if (kind === "BASEMIX") basemixCount += 1;
+          else if (kind === "PREMIX") premixCount += 1;
+          else if (kind === "LIQUID") liquidCount += 1;
           else if (sector.isMicro) microCount += 1;
-          else macroCount += 1;
+          else rawCount += 1;
 
           if (key && !seenNames.has(key)) {
             seenNames.add(key);
@@ -3207,9 +3458,7 @@ export function openBomModal(state, existingBom, actions) {
         }
         if (addAllBtn) {
           addAllBtn.textContent =
-            missingFromBomCount > 0
-              ? `+ Add All Materials (+${missingFromBomCount})`
-              : `All Materials Added (${unifiedMaterials.length})`;
+            missingFromBomCount > 0 ? `+ Add All (+${missingFromBomCount})` : `All Added (${unifiedMaterials.length})`;
           addAllBtn.disabled = missingFromBomCount === 0;
         }
         if (balanceBtn) {
@@ -3218,17 +3467,21 @@ export function openBomModal(state, existingBom, actions) {
         }
 
         const pctTone = Math.abs(totalPct - 100) <= 0.15 ? "healthy" : totalPct > 100.15 ? "critical" : "warn";
+        const countBits = [`Raw ${rawCount}`, `Micro ${microCount}`];
+        if (liquidCount > 0) countBits.push(`Liquid ${liquidCount}`);
+        if (premixCount > 0) countBits.push(`Premix ${premixCount}`);
+        if (basemixCount > 0) countBits.push(`Basemix ${basemixCount}`);
         indicatorEl.innerHTML = `
           <div class="bom-ind-grid">
             <div class="bom-ind-cell">
-              <span class="bom-ind-label">Added Materials</span>
+              <span class="bom-ind-label">Added Ingredients</span>
               <strong>${draftLines.length} / ${unifiedMaterials.length}</strong>
-              <span class="bom-ind-sub">Macro ${macroCount} • Micro ${microCount} • Premix ${premixCount}</span>
+              <span class="bom-ind-sub">${countBits.join(" • ")}</span>
             </div>
             <div class="bom-ind-cell">
               <span class="bom-ind-label">Total Stock Value</span>
               <strong>${escapeAttr(formatKg(totalAllMaterialStockKg))} kg</strong>
-              <span class="bom-ind-sub">${inventoryMatchedCount} existing/added (${escapeAttr(formatKg(totalInventoryStockKg))} kg)${catalogNewCount > 0 ? ` • ${catalogNewCount} catalog` : ""}</span>
+              <span class="bom-ind-sub">${inventoryMatchedCount} in stock (${escapeAttr(formatKg(totalInventoryStockKg))} kg)${catalogNewCount > 0 ? ` • ${catalogNewCount} catalog/new` : ""}</span>
             </div>
             <div class="bom-ind-cell">
               <span class="bom-ind-label">Batch Req. Amount</span>
@@ -3240,7 +3493,7 @@ export function openBomModal(state, existingBom, actions) {
       };
 
       const updateRowSearchPanel = (idx, autoSelectFirst = false) => {
-        const unifiedMaterials = getUnifiedMaterials();
+        const unifiedMaterials = getUnifiedMaterials(form);
         const sel = linesBox.querySelector(`[data-bom-mat="${idx}"]`);
         const searchInp = linesBox.querySelector(`[data-bom-mat-search-input="${idx}"]`);
         const clearBtn = linesBox.querySelector(`[data-bom-mat-search-clear="${idx}"]`);
@@ -3255,9 +3508,7 @@ export function openBomModal(state, existingBom, actions) {
 
         if (clearBtn) clearBtn.classList.toggle("hidden", !q);
         if (countEl) {
-          countEl.textContent = q
-            ? `${filtered.length} / ${unifiedMaterials.length}`
-            : `${unifiedMaterials.length} items`;
+          countEl.textContent = q ? `${filtered.length} / ${unifiedMaterials.length}` : `${unifiedMaterials.length} items`;
         }
 
         const currentVal = String(sel.value || "").trim();
@@ -3277,28 +3528,28 @@ export function openBomModal(state, existingBom, actions) {
           draftLines[idx].materialName = nextMat.name;
           draftLines[idx].materialId = nextMat.id || "";
           draftLines[idx].category = nextMat.category || RAW_CATEGORIES[0];
+          draftLines[idx].notes = nextMat.sector?.isBasemix ? "Basemix Materials" : nextMat.sector?.isPremix ? "Premix Materials" : nextMat.movementTag || "";
           if (metaEl) {
             const bKg = Math.max(1, Number(form.batchBaseKg.value || 1000));
             const reqKg = (Math.max(0, Number(draftLines[idx].inclusionPct || 0)) / 100) * bKg;
-            metaEl.textContent = `${nextMat.inInventory ? "On hand" : "Catalog"} ${formatKg(nextMat.currentStockKg)} kg • ${formatKg(reqKg)} kg/run`;
+            metaEl.textContent = `${nextMat.inInventory ? "On hand" : "Catalog/BOM"} ${formatKg(nextMat.currentStockKg)} kg • ${formatKg(reqKg)} kg/run`;
           }
           updateTotal();
         }
 
         if (resultsEl) {
           if (!filtered.length) {
-            resultsEl.innerHTML = `<div class="sku-search-empty">No materials match "${escapeAttr(q)}". Try "+ New Material" above.</div>`;
+            resultsEl.innerHTML = `<div class="sku-search-empty">No materials match "${escapeAttr(q)}". Try "+ New Raw / Premix / Basemix" above.</div>`;
           } else {
             resultsEl.innerHTML = filtered
               .slice(0, 60)
               .map((m) => {
                 const isCur = m.name.toLowerCase() === String(sel.value || "").trim().toLowerCase();
-                const rightMeta = m.inInventory
-                  ? `On hand ${formatKg(m.currentStockKg)} kg`
-                  : m.sourceLabel;
+                const km = getIngredientKindMeta(m.ingredientKind || m);
+                const rightMeta = m.inInventory ? `On hand ${formatKg(m.currentStockKg)} kg` : m.sourceLabel;
                 return `
                   <button type="button" class="sku-search-result-item ${isCur ? "active" : ""}" data-pick-bom-mat="${idx}" data-pick-mat-name="${escapeAttr(m.name)}">
-                    <span class="sku-res-name">${escapeAttr(m.name)}</span>
+                    <span class="sku-res-name"><span class="pill ${km.pillClass}" style="padding:1px 6px; font-size:9px; margin-right:5px;">${escapeAttr(km.shortLabel)}</span>${escapeAttr(m.name)}</span>
                     <span class="sku-res-meta">${escapeAttr(m.movementTag)} • ${escapeAttr(rightMeta)}</span>
                   </button>
                 `;
@@ -3308,13 +3559,14 @@ export function openBomModal(state, existingBom, actions) {
             resultsEl.querySelectorAll(`[data-pick-bom-mat="${idx}"]`).forEach((itemBtn) => {
               itemBtn.onclick = () => {
                 const pickedName = itemBtn.dataset.pickMatName;
-                const mat = getUnifiedMaterials().find(
+                const mat = getUnifiedMaterials(form).find(
                   (m) => m.name.toLowerCase() === String(pickedName || "").toLowerCase()
                 );
                 if (!mat || !draftLines[idx]) return;
                 draftLines[idx].materialName = mat.name;
                 draftLines[idx].materialId = mat.id || "";
                 draftLines[idx].category = mat.category || RAW_CATEGORIES[0];
+                draftLines[idx].notes = mat.sector?.isBasemix ? "Basemix Materials" : mat.sector?.isPremix ? "Premix Materials" : mat.movementTag || "";
                 activeMatSearchIdx = null;
                 activeMatSearchQuery = "";
                 renderLines();
@@ -3325,7 +3577,7 @@ export function openBomModal(state, existingBom, actions) {
       };
 
       const renderLines = () => {
-        const unifiedMaterials = getUnifiedMaterials();
+        const unifiedMaterials = getUnifiedMaterials(form);
         const unifiedByLower = new Map(unifiedMaterials.map((m) => [m.name.toLowerCase(), m]));
         const batchBaseKg = Math.max(1, Number(form.batchBaseKg.value || 1000));
         if (activeMatSearchIdx !== null && activeMatSearchIdx >= draftLines.length) {
@@ -3338,12 +3590,13 @@ export function openBomModal(state, existingBom, actions) {
             const pctVal = Math.max(0, Number(l.inclusionPct || 0));
             const reqKg = (pctVal / 100) * batchBaseKg;
             const meta = unifiedByLower.get(String(l.materialName || "").trim().toLowerCase());
+            const km = getIngredientKindMeta(meta?.ingredientKind || { name: l.materialName, category: l.category, supplierName: l.notes });
             const stockTag = meta
-              ? `${meta.inInventory ? "On hand" : "Catalog"} ${formatKg(meta.currentStockKg)} kg • ${formatKg(reqKg)} kg/run`
+              ? `${meta.inInventory ? "On hand" : "Pending stock"} ${formatKg(meta.currentStockKg)} kg • ${formatKg(reqKg)} kg/run`
               : `${formatKg(reqKg)} kg/run`;
             const isSearchOpen = activeMatSearchIdx === idx;
             return `
-              <div class="bom-line-wrap" data-bom-row="${idx}">
+              <div class="bom-line-wrap ${km.rowClass}" data-bom-row="${idx}">
                 <div class="bom-line-row">
                   <div class="bom-line-select-col">
                     <div class="sku-dropdown-row">
@@ -3370,7 +3623,7 @@ export function openBomModal(state, existingBom, actions) {
                       id="bom-mat-search-input-${idx}"
                       data-bom-mat-search-input="${idx}"
                       class="sku-search-input"
-                      placeholder="Search existing, added, or catalog material..."
+                      placeholder="Search raw, liquid, premix, basemix..."
                       value="${isSearchOpen ? escapeAttr(activeMatSearchQuery) : ""}"
                       autocomplete="off"
                     />
@@ -3380,7 +3633,10 @@ export function openBomModal(state, existingBom, actions) {
                   </div>
                   <div data-bom-mat-search-results="${idx}" class="sku-search-results"></div>
                 </div>
-                <div class="bom-line-meta" data-bom-meta="${idx}">${escapeAttr(stockTag)}</div>
+                <div class="bom-line-meta" style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                  <span class="pill ${km.pillClass}" style="padding:1px 6px; font-size:9.5px;">${escapeAttr(km.shortLabel)}</span>
+                  <span data-bom-meta="${idx}">${escapeAttr(stockTag)}</span>
+                </div>
               </div>
             `;
           })
@@ -3389,11 +3645,12 @@ export function openBomModal(state, existingBom, actions) {
         linesBox.querySelectorAll("[data-bom-mat]").forEach((sel) => {
           sel.onchange = () => {
             const i = Number(sel.dataset.bomMat);
-            const liveMap = new Map(getUnifiedMaterials().map((m) => [m.name.toLowerCase(), m]));
+            const liveMap = new Map(getUnifiedMaterials(form).map((m) => [m.name.toLowerCase(), m]));
             const meta = liveMap.get(String(sel.value || "").trim().toLowerCase());
             draftLines[i].materialName = sel.value;
             draftLines[i].materialId = meta?.id || "";
             draftLines[i].category = meta?.category || RAW_CATEGORIES[0];
+            draftLines[i].notes = meta?.sector?.isBasemix ? "Basemix Materials" : meta?.sector?.isPremix ? "Premix Materials" : meta?.movementTag || "";
             if (activeMatSearchIdx === i) {
               activeMatSearchIdx = null;
               activeMatSearchQuery = "";
@@ -3473,10 +3730,10 @@ export function openBomModal(state, existingBom, actions) {
             if (metaEl) {
               const bKg = Math.max(1, Number(form.batchBaseKg.value || 1000));
               const reqKg = (Math.max(0, Number(draftLines[i].inclusionPct || 0)) / 100) * bKg;
-              const liveMap = new Map(getUnifiedMaterials().map((m) => [m.name.toLowerCase(), m]));
+              const liveMap = new Map(getUnifiedMaterials(form).map((m) => [m.name.toLowerCase(), m]));
               const meta = liveMap.get(String(draftLines[i].materialName || "").trim().toLowerCase());
               metaEl.textContent = meta
-                ? `${meta.inInventory ? "On hand" : "Catalog"} ${formatKg(meta.currentStockKg)} kg • ${formatKg(reqKg)} kg/run`
+                ? `${meta.inInventory ? "On hand" : "Pending stock"} ${formatKg(meta.currentStockKg)} kg • ${formatKg(reqKg)} kg/run`
                 : `${formatKg(reqKg)} kg/run`;
             }
             updateTotal();
@@ -3506,6 +3763,13 @@ export function openBomModal(state, existingBom, actions) {
         renderPicker();
       };
 
+      root.querySelectorAll("[data-bom-type-opt]").forEach((btn) => {
+        btn.onclick = () => {
+          selectedBomType = btn.dataset.bomTypeOpt;
+          syncBomTypeUi();
+        };
+      });
+
       renderLines();
 
       const onHideAllPanels = () => {
@@ -3523,9 +3787,7 @@ export function openBomModal(state, existingBom, actions) {
       };
       window.addEventListener("10k:rawMaterialsUpdated", onLiveMaterialsChanged);
 
-      form.batchBaseKg.oninput = () => {
-        renderLines();
-      };
+      form.batchBaseKg.oninput = () => renderLines();
 
       pickBtn.onclick = () => {
         pickerDrawer.classList.toggle("hidden");
@@ -3535,15 +3797,13 @@ export function openBomModal(state, existingBom, actions) {
           pickerSearchInp.focus();
         }
       };
-      root.querySelector("#bom-picker-close-btn").onclick = () => {
-        pickerDrawer.classList.add("hidden");
-      };
+      root.querySelector("#bom-picker-close-btn").onclick = () => pickerDrawer.classList.add("hidden");
       pickerSearchInp.oninput = () => {
         pickerQuery = pickerSearchInp.value;
         renderPicker();
       };
       pickerAddSelBtn.onclick = () => {
-        const unifiedMaterials = getUnifiedMaterials();
+        const unifiedMaterials = getUnifiedMaterials(form);
         const usedLower = new Set(draftLines.map((l) => String(l.materialName || "").trim().toLowerCase()));
         const rawPct = Number(pickerPctInp.value);
         const pctOverride = pickerPctInp.value.trim() && Number.isFinite(rawPct) && rawPct > 0 ? rawPct : null;
@@ -3558,23 +3818,20 @@ export function openBomModal(state, existingBom, actions) {
         renderLines();
       };
       pickerAddVisBtn.onclick = () => {
-        const unifiedMaterials = getUnifiedMaterials();
+        const unifiedMaterials = getUnifiedMaterials(form);
         const usedLower = new Set(draftLines.map((l) => String(l.materialName || "").trim().toLowerCase()));
         const ql = pickerQuery.trim().toLowerCase();
         const rawPct = Number(pickerPctInp.value);
         const pctOverride = pickerPctInp.value.trim() && Number.isFinite(rawPct) && rawPct > 0 ? rawPct : null;
         unifiedMaterials.forEach((m) => {
-          if (pickerSource === "added" && !m.inInventory) return;
-          if (pickerSource === "catalog" && m.inInventory) return;
-          if (pickerSource === "macro" && (m.sector.isMicro || m.sector.isPremix)) return;
-          if (pickerSource === "micro" && !m.sector.isMicro) return;
-          if (pickerSource === "premix" && !m.sector.isPremix) return;
+          if (!matchesPickerSource(m, pickerSource)) return;
           if (
             ql &&
             !m.name.toLowerCase().includes(ql) &&
             !m.category.toLowerCase().includes(ql) &&
             !m.movementTag.toLowerCase().includes(ql) &&
-            !m.sourceLabel.toLowerCase().includes(ql)
+            !m.sourceLabel.toLowerCase().includes(ql) &&
+            !String(m.ingredientKind || "").toLowerCase().includes(ql)
           ) {
             return;
           }
@@ -3588,7 +3845,7 @@ export function openBomModal(state, existingBom, actions) {
       };
 
       newMatBtn.onclick = () => {
-        if (!newMatDrawer.classList.contains("hidden")) {
+        if (!newMatDrawer.classList.contains("hidden") && nmSectorSel?.value === "MACRO") {
           newMatDrawer.classList.add("hidden");
         } else {
           openNewMaterialDrawer("MACRO");
@@ -3603,18 +3860,26 @@ export function openBomModal(state, existingBom, actions) {
           }
         };
       }
-      root.querySelector("#bom-new-mat-close-btn").onclick = () => {
-        newMatDrawer.classList.add("hidden");
-      };
+      if (newBasemixBtn) {
+        newBasemixBtn.onclick = () => {
+          if (!newMatDrawer.classList.contains("hidden") && nmSectorSel?.value === "BASEMIX") {
+            newMatDrawer.classList.add("hidden");
+          } else {
+            openNewMaterialDrawer("BASEMIX");
+          }
+        };
+      }
+      root.querySelector("#bom-new-mat-close-btn").onclick = () => newMatDrawer.classList.add("hidden");
       nmSaveBtn.onclick = async () => {
         const name = String(nmNameInp.value || "").trim();
         if (!name) {
-          actions.showToast?.("Enter a raw material name.");
+          actions.showToast?.("Enter a material name.");
           nmNameInp.focus();
           return;
         }
         const selectedSector = nmSectorSel?.value || "MACRO";
-        const category = nmCatSel.value || (selectedSector === "PREMIX" ? "Premix & Additives" : RAW_CATEGORIES[0]);
+        const category =
+          nmCatSel.value || (selectedSector === "PREMIX" || selectedSector === "BASEMIX" ? "Premix & Additives" : RAW_CATEGORIES[0]);
         const currentStockKg = Math.max(0, Number(nmStockInp.value || 0));
         const inclusionPct = Math.min(100, Math.max(0.01, Number(nmPctInp.value || 1)));
         const reorderThresholdKg = Math.max(0, Number(nmReorderInp.value || 0));
@@ -3678,7 +3943,7 @@ export function openBomModal(state, existingBom, actions) {
       };
 
       root.querySelector("#bom-add-line-btn").onclick = () => {
-        const unifiedMaterials = getUnifiedMaterials();
+        const unifiedMaterials = getUnifiedMaterials(form);
         const used = new Set(draftLines.map((l) => String(l.materialName || "").trim().toLowerCase()));
         const nextMat = unifiedMaterials.find((m) => !used.has(m.name.toLowerCase())) || unifiedMaterials[0];
         if (!nextMat) return;
@@ -3688,13 +3953,11 @@ export function openBomModal(state, existingBom, actions) {
 
       if (addAllBtn) {
         addAllBtn.onclick = () => {
-          const unifiedMaterials = getUnifiedMaterials();
+          const unifiedMaterials = getUnifiedMaterials(form);
           const used = new Set(draftLines.map((l) => String(l.materialName || "").trim().toLowerCase()));
           const remaining = unifiedMaterials.filter((m) => !used.has(m.name.toLowerCase()));
           if (!remaining.length) return;
-          for (const mat of remaining) {
-            appendUnifiedMaterial(mat);
-          }
+          for (const mat of remaining) appendUnifiedMaterial(mat);
           renderLines();
         };
       }
@@ -3725,7 +3988,25 @@ export function openBomModal(state, existingBom, actions) {
 
       form.onsubmit = async (e) => {
         e.preventDefault();
-        const unifiedMaterials = getUnifiedMaterials();
+        const targetProductName = getCurrentOutputName(form);
+        if (!targetProductName) {
+          actions.showToast?.(
+            selectedBomType === "FINISHED_GOODS"
+              ? "Select a finished goods SKU."
+              : `Enter a name for this ${selectedBomType === "BASEMIX" ? "Basemix" : "Premix"}.`
+          );
+          if (selectedBomType !== "FINISHED_GOODS") mixNameInp?.focus();
+          return;
+        }
+        if (selectedBomType === "PREMIX" || selectedBomType === "BASEMIX") {
+          const selfLower = targetProductName.toLowerCase();
+          if (draftLines.some((l) => String(l.materialName || "").trim().toLowerCase() === selfLower)) {
+            actions.showToast?.(`"${targetProductName}" cannot contain itself as an ingredient.`);
+            return;
+          }
+        }
+
+        const unifiedMaterials = getUnifiedMaterials(form);
         const unifiedByLower = new Map(unifiedMaterials.map((m) => [m.name.toLowerCase(), m]));
         const invByLower = new Map(
           (state.rawMaterials || []).map((m) => [String(m.name || "").trim().toLowerCase(), m])
@@ -3743,7 +4024,7 @@ export function openBomModal(state, existingBom, actions) {
             missingInventoryToCreate.push({
               name: cleanName,
               category: meta?.category || l.category || RAW_CATEGORIES[0],
-              currentStockKg: Number(meta?.currentStockKg || 0),
+              currentStockKg: meta?.fromBomOutput ? 0 : Number(meta?.currentStockKg || 0),
               reorderThresholdKg: Number(meta?.reorderThresholdKg || 100),
               usageSharePct: Math.min(100, Math.max(0.1, Number(l.inclusionPct || meta?.defaultInclusionPct || 5))),
               leadTimeDays: Number(meta?.leadTimeDays || 4),
@@ -3764,7 +4045,8 @@ export function openBomModal(state, existingBom, actions) {
         await actions.saveBom(
           existingBom,
           {
-            productName: form.productName.value,
+            bomType: selectedBomType,
+            productName: targetProductName,
             section: form.section.value,
             batchBaseKg: form.batchBaseKg.value,
             yieldLossPct: form.yieldLossPct.value,
@@ -3773,6 +4055,163 @@ export function openBomModal(state, existingBom, actions) {
           },
           missingInventoryToCreate
         );
+      };
+    }
+  );
+}
+
+export function openProduceBomBatchModal(state, bom, actions) {
+  const bomType = inferBomType(bom);
+  const bomMeta = getBomTypeMeta(bomType);
+  const isIntermediate = bomType === "PREMIX" || bomType === "BASEMIX";
+  const matchedSku = !isIntermediate
+    ? (state.skus || []).find(
+        (s) => String(s.productName || "").trim().toLowerCase() === String(bom.productName || "").trim().toLowerCase()
+      )
+    : null;
+  const defaultBagWt = Number(matchedSku?.standardBagWeightKg || 25);
+  const defaultBatchKg = Number(bom.batchBaseKg || (bomType === "PREMIX" ? 100 : bomType === "BASEMIX" ? 500 : 1000));
+  const defaultBags = Math.max(1, Math.round(defaultBatchKg / Math.max(0.1, defaultBagWt)));
+
+  openModal(
+    `Produce ${bomMeta.shortLabel} • ${bom.productName}`,
+    `
+      <form id="produce-bom-form" class="form-grid">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <span class="pill ${bomMeta.pillClass}">Stage ${bomMeta.stageNumber} • ${escapeAttr(bomMeta.label)}</span>
+          <span style="font-size:12px; color:var(--muted);">${escapeAttr(bom.section || "—")} • ${escapeAttr(bomMeta.description)}</span>
+        </div>
+        <div class="form-row-2">
+          <div class="form-field">
+            <label>Batch Date</label>
+            <input name="date" type="date" value="${escapeAttr(todayIsoDate())}" required />
+          </div>
+          <div class="form-field">
+            <label>Batch Weight (kg)</label>
+            <input name="batchWeightKg" type="number" step="0.1" min="0.1" value="${escapeAttr(defaultBatchKg)}" required />
+          </div>
+        </div>
+        <div class="form-row-2">
+          <div class="form-field">
+            <label>Yield Loss (%)</label>
+            <input name="yieldLossPct" type="number" step="0.1" min="0" max="50" value="${escapeAttr(bom.yieldLossPct ?? 1.5)}" required />
+          </div>
+          ${
+            !isIntermediate
+              ? `<div class="form-field">
+                  <label>Finished Goods Bags (${formatKg(defaultBagWt)} kg/bag)</label>
+                  <input name="bagsProduced" type="number" min="1" value="${escapeAttr(defaultBags)}" />
+                </div>`
+              : `<div class="form-field">
+                  <label>Net ${escapeAttr(bomMeta.shortLabel)} Output (kg)</label>
+                  <input id="produce-net-output" type="text" readonly style="background:#f4f7f5; font-weight:700;" />
+                </div>`
+          }
+        </div>
+        ${
+          isIntermediate
+            ? `<label style="display:flex; align-items:center; gap:8px; font-size:13px; font-weight:600;">
+                <input type="checkbox" name="addOutputToStock" checked />
+                Add produced net output to ${escapeAttr(bomMeta.shortLabel)} Materials stock (auto-creates if missing)
+              </label>`
+            : `<label style="display:flex; align-items:center; gap:8px; font-size:13px; font-weight:600;">
+                <input type="checkbox" name="logFinishedBatch" checked />
+                Also log this run in Production Batches &amp; Finished Goods stock
+              </label>`
+        }
+        <div id="produce-bom-plan-box" class="card" style="padding:10px; display:grid; gap:8px;"></div>
+        <button type="submit" class="btn btn-primary">Confirm &amp; Deduct Materials Stock</button>
+      </form>
+    `,
+    (root) => {
+      root.querySelector(".modal")?.classList.add("modal-wide");
+      const form = root.querySelector("#produce-bom-form");
+      const planBox = root.querySelector("#produce-bom-plan-box");
+      const netOutputInp = root.querySelector("#produce-net-output");
+
+      const renderPlan = () => {
+        const plan = computeBomStockPlan({
+          bom,
+          batchWeightKg: Math.max(0.1, Number(form.batchWeightKg.value || defaultBatchKg)),
+          rawMaterials: state.rawMaterials || [],
+          addOutputToStock: isIntermediate ? Boolean(form.addOutputToStock?.checked) : false,
+          yieldLossPctOverride: Math.min(50, Math.max(0, Number(form.yieldLossPct.value || 0)))
+        });
+        if (netOutputInp && plan.output) {
+          netOutputInp.value = `${formatKg(plan.output.netOutputKg)} kg`;
+        }
+        const rowsHtml = plan.deductions
+          .map((d) => {
+            const km = getIngredientKindMeta(d.kind);
+            const statusHtml = d.missingInInventory
+              ? `<span class="pill pill-warn">Not in stock</span>`
+              : d.shortageKg > 0.005
+                ? `<span class="pill pill-critical">Short ${formatKg(d.shortageKg)} kg</span>`
+                : `<span class="pill pill-healthy">OK</span>`;
+            return `<tr>
+              <td>
+                <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+                  <span class="pill ${km.pillClass}" style="padding:1px 6px; font-size:9.5px;">${escapeAttr(km.shortLabel)}</span>
+                  <strong>${escapeAttr(d.materialName)}</strong>
+                </div>
+              </td>
+              <td>${Number(d.inclusionPct || 0).toFixed(2)}%</td>
+              <td><strong>-${formatKg(d.requiredKg)} kg</strong></td>
+              <td>${d.missingInInventory ? "—" : `${formatKg(d.beforeKg)} → ${formatKg(d.afterKg)} kg`}</td>
+              <td>${statusHtml}</td>
+            </tr>`;
+          })
+          .join("");
+
+        const outputSummary =
+          plan.output && plan.output.shouldAdd
+            ? `<div style="padding:8px 10px; border-radius:8px; background:${bomType === "BASEMIX" ? "#fef6dd" : "#f5ecff"}; border:1px solid ${bomType === "BASEMIX" ? "#fcd34d" : "#d8b4fe"}; font-size:12px;">
+                Output added to stock: <strong>+${formatKg(plan.output.netOutputKg)} kg</strong> of <strong>${escapeAttr(plan.output.materialName)}</strong>
+                (${formatKg(plan.output.beforeKg)} → <strong>${formatKg(plan.output.afterKg)} kg</strong>${plan.output.shouldCreate ? " • new material record will be created" : ""})
+              </div>`
+            : "";
+
+        planBox.innerHTML = `
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px;">
+            <strong>Stock Deduction Preview (${formatKg(plan.totalRequiredKg)} kg total ingredients)</strong>
+            ${
+              plan.hasMissingOrShort
+                ? `<span class="pill pill-warn">${plan.shortages.length} short / missing item(s)</span>`
+                : `<span class="pill pill-healthy">All stock sufficient</span>`
+            }
+          </div>
+          ${outputSummary}
+          <div class="table-wrap" style="max-height:260px; overflow-y:auto;">
+            <table>
+              <thead><tr><th>Ingredient</th><th>%</th><th>Deduct</th><th>Before → After</th><th>Check</th></tr></thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>
+        `;
+      };
+
+      form.batchWeightKg.oninput = () => {
+        if (!isIntermediate && form.bagsProduced) {
+          form.bagsProduced.value = Math.max(1, Math.round(Number(form.batchWeightKg.value || 0) / Math.max(0.1, defaultBagWt)));
+        }
+        renderPlan();
+      };
+      form.yieldLossPct.oninput = renderPlan;
+      if (form.addOutputToStock) form.addOutputToStock.onchange = renderPlan;
+      renderPlan();
+
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        await actions.produceBomBatch(bom, {
+          date: form.date.value,
+          batchWeightKg: Number(form.batchWeightKg.value || defaultBatchKg),
+          yieldLossPct: Number(form.yieldLossPct.value || 0),
+          addOutputToStock: isIntermediate ? Boolean(form.addOutputToStock?.checked) : false,
+          logFinishedBatch: !isIntermediate ? Boolean(form.logFinishedBatch?.checked) : false,
+          bagsProduced: !isIntermediate ? Math.max(1, Number(form.bagsProduced?.value || defaultBags)) : 0,
+          bagWeightKg: defaultBagWt,
+          remarks: matchedSku?.defaultRemarks || LINE_REMARKS_OPTIONS[0]
+        });
       };
     }
   );

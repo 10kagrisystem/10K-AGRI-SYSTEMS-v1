@@ -154,11 +154,12 @@ export const REPORT_SECTION_OPTIONS = [
 ];
 
 export const MATERIAL_SECTORS = {
-  MACRO: { id: "MACRO", label: "Macro Materials", shortLabel: "Macro", isMicro: false, isPremix: false },
-  MICRO_FAST: { id: "MICRO_FAST", label: "Micro • Fast Moving", shortLabel: "Micro: Fast", isMicro: true, isPremix: false },
-  MICRO_SLOW: { id: "MICRO_SLOW", label: "Micro • Slow Moving", shortLabel: "Micro: Slow", isMicro: true, isPremix: false },
-  MICRO_NON_MOVING: { id: "MICRO_NON_MOVING", label: "Micro • Non-Moving / Trial", shortLabel: "Micro: Non-Mov", isMicro: true, isPremix: false },
-  PREMIX: { id: "PREMIX", label: "Premix Materials", shortLabel: "Premix", isMicro: false, isPremix: true }
+  MACRO: { id: "MACRO", label: "Macro Materials", shortLabel: "Macro", isMicro: false, isPremix: false, isBasemix: false },
+  MICRO_FAST: { id: "MICRO_FAST", label: "Micro • Fast Moving", shortLabel: "Micro: Fast", isMicro: true, isPremix: false, isBasemix: false },
+  MICRO_SLOW: { id: "MICRO_SLOW", label: "Micro • Slow Moving", shortLabel: "Micro: Slow", isMicro: true, isPremix: false, isBasemix: false },
+  MICRO_NON_MOVING: { id: "MICRO_NON_MOVING", label: "Micro • Non-Moving / Trial", shortLabel: "Micro: Non-Mov", isMicro: true, isPremix: false, isBasemix: false },
+  PREMIX: { id: "PREMIX", label: "Premix Materials", shortLabel: "Premix", isMicro: false, isPremix: true, isBasemix: false },
+  BASEMIX: { id: "BASEMIX", label: "Basemix Materials", shortLabel: "Basemix", isMicro: false, isPremix: false, isBasemix: true }
 };
 
 export const MATERIAL_SECTOR_OPTIONS = [
@@ -166,8 +167,83 @@ export const MATERIAL_SECTOR_OPTIONS = [
   { id: "MICRO_FAST", label: "Micro • Fast Moving" },
   { id: "MICRO_SLOW", label: "Micro • Slow Moving" },
   { id: "MICRO_NON_MOVING", label: "Micro • Non-Moving / Trial" },
-  { id: "PREMIX", label: "Premix Materials" }
+  { id: "PREMIX", label: "Premix Materials" },
+  { id: "BASEMIX", label: "Basemix Materials" }
 ];
+
+export const BOM_TYPES = {
+  PREMIX: {
+    id: "PREMIX",
+    label: "Premix BOM",
+    shortLabel: "Premix",
+    stageNumber: 1,
+    tagPrefix: "[Premix BOM]",
+    pillClass: "pill-premix",
+    cardClass: "bom-card-premix",
+    supplierDefault: "Premix Materials",
+    description: "Mix raw materials & micro additives into Premix stock"
+  },
+  BASEMIX: {
+    id: "BASEMIX",
+    label: "Basemix BOM",
+    shortLabel: "Basemix",
+    stageNumber: 2,
+    tagPrefix: "[Basemix BOM]",
+    pillClass: "pill-basemix",
+    cardClass: "bom-card-basemix",
+    supplierDefault: "Basemix Materials",
+    description: "Mix raw materials, liquids & premixes into Basemix stock"
+  },
+  FINISHED_GOODS: {
+    id: "FINISHED_GOODS",
+    label: "Finished Goods BOM",
+    shortLabel: "Finished Goods",
+    stageNumber: 3,
+    tagPrefix: "",
+    pillClass: "pill-fg",
+    cardClass: "bom-card-fg",
+    supplierDefault: "",
+    description: "Formulate finished feed using raw materials, liquids & basemixes"
+  }
+};
+
+export const BOM_TYPE_OPTIONS = [
+  BOM_TYPES.FINISHED_GOODS,
+  BOM_TYPES.BASEMIX,
+  BOM_TYPES.PREMIX
+];
+
+export function stripBomTypeTag(notes = "") {
+  return String(notes || "")
+    .replace(/^\s*\[(?:premix|basemix|base\s*mix|finished\s*goods?)\s*bom\]\s*/i, "")
+    .trim();
+}
+
+export function inferBomType(bom) {
+  const explicit = String(bom?.bomType || "").trim().toUpperCase();
+  if (explicit && BOM_TYPES[explicit]) return explicit;
+  const rawNotes = String(bom?.notes || "").trim();
+  if (/^\[basemix\s*bom\]/i.test(rawNotes) || /^\[base\s*mix\s*bom\]/i.test(rawNotes)) {
+    return "BASEMIX";
+  }
+  if (/^\[premix\s*bom\]/i.test(rawNotes)) {
+    return "PREMIX";
+  }
+  return "FINISHED_GOODS";
+}
+
+export function getBomTypeMeta(bomOrType) {
+  const typeId = typeof bomOrType === "string" ? bomOrType.toUpperCase() : inferBomType(bomOrType);
+  return BOM_TYPES[typeId] || BOM_TYPES.FINISHED_GOODS;
+}
+
+export function formatBomNotesWithType(bomType, notes = "") {
+  const cleanNotes = stripBomTypeTag(notes);
+  const meta = getBomTypeMeta(bomType);
+  if (!meta.tagPrefix) return cleanNotes.slice(0, 300);
+  if (!cleanNotes) return meta.tagPrefix;
+  return `${meta.tagPrefix} ${cleanNotes}`.slice(0, 300);
+}
 
 export function formatSupplierTagForSector(sectorId, rawSupplier = "") {
   const clean = String(rawSupplier || "").trim();
@@ -176,6 +252,7 @@ export function formatSupplierTagForSector(sectorId, rawSupplier = "") {
     !clean ||
     lower === "macro grain supply" ||
     lower === "premix materials" ||
+    lower === "basemix materials" ||
     lower === "added via bom" ||
     lower === "micro • fast moving" ||
     lower === "micro • slow moving" ||
@@ -184,32 +261,39 @@ export function formatSupplierTagForSector(sectorId, rawSupplier = "") {
     lower === "micro • new micromix";
   const stripSectorPrefix = (val) =>
     String(val || "")
+      .replace(/^(?:basemix|base\s*mix)(?:\s+materials)?\s*(?:•|-|:)?\s*/i, "")
       .replace(/^premix(?:\s+materials)?\s*(?:•|-|:)?\s*/i, "")
       .replace(/^micro\s*(?:•|-|:)?\s*(?:fast moving|slow moving|non-?moving(?:\s*\/\s*trial)?|trial|new micromix)?\s*(?:•|-|:)?\s*/i, "")
       .replace(/^macro\s*(?:grain supply)?\s*(?:•|-|:)?\s*/i, "")
       .trim();
 
+  if (sectorId === "BASEMIX") {
+    if (isGenericDefault) return "Basemix Materials";
+    if (/\bbase\s*mix\b/i.test(clean) && !/\bpremix\b|\bmicro\b|\bmacro\b/i.test(clean)) return clean.slice(0, 120);
+    const base = stripSectorPrefix(clean);
+    return (base ? `Basemix • ${base}` : "Basemix Materials").slice(0, 120);
+  }
   if (sectorId === "PREMIX") {
     if (isGenericDefault) return "Premix Materials";
-    if (/\bpremix\b/i.test(clean) && !/\bmicro\b|\bmacro\b/i.test(clean)) return clean.slice(0, 120);
+    if (/\bpremix\b/i.test(clean) && !/\bbase\s*mix\b|\bmicro\b|\bmacro\b/i.test(clean)) return clean.slice(0, 120);
     const base = stripSectorPrefix(clean);
     return (base ? `Premix • ${base}` : "Premix Materials").slice(0, 120);
   }
   if (sectorId === "MICRO_FAST") {
     if (isGenericDefault) return "Micro • Fast Moving";
-    if (lower.includes("fast moving") && !/\bpremix\b/i.test(clean)) return clean.slice(0, 120);
+    if (lower.includes("fast moving") && !/\bpremix\b|\bbase\s*mix\b/i.test(clean)) return clean.slice(0, 120);
     const base = stripSectorPrefix(clean);
     return (base ? `Micro • Fast Moving • ${base}` : "Micro • Fast Moving").slice(0, 120);
   }
   if (sectorId === "MICRO_SLOW") {
     if (isGenericDefault) return "Micro • Slow Moving";
-    if (lower.includes("slow moving") && !/\bpremix\b/i.test(clean)) return clean.slice(0, 120);
+    if (lower.includes("slow moving") && !/\bpremix\b|\bbase\s*mix\b/i.test(clean)) return clean.slice(0, 120);
     const base = stripSectorPrefix(clean);
     return (base ? `Micro • Slow Moving • ${base}` : "Micro • Slow Moving").slice(0, 120);
   }
   if (sectorId === "MICRO_NON_MOVING") {
     if (isGenericDefault) return "Micro • Non-Moving";
-    if ((lower.includes("non-moving") || lower.includes("non moving") || lower.includes("trial") || lower.includes("new micromix")) && !/\bpremix\b/i.test(clean)) {
+    if ((lower.includes("non-moving") || lower.includes("non moving") || lower.includes("trial") || lower.includes("new micromix")) && !/\bpremix\b|\bbase\s*mix\b/i.test(clean)) {
       return clean.slice(0, 120);
     }
     const base = stripSectorPrefix(clean);
@@ -219,7 +303,7 @@ export function formatSupplierTagForSector(sectorId, rawSupplier = "") {
   if (isGenericDefault) return "Macro Grain Supply";
   const base = stripSectorPrefix(clean);
   if (!base) return "Macro Grain Supply";
-  return (lower.includes("macro") && !/\bpremix\b|\bmicro\b/i.test(clean) ? clean : `Macro • ${base}`).slice(0, 120);
+  return (lower.includes("macro") && !/\bpremix\b|\bbase\s*mix\b|\bmicro\b/i.test(clean) ? clean : `Macro • ${base}`).slice(0, 120);
 }
 
 export const FEED_MATERIAL_CATALOG = [
@@ -301,6 +385,9 @@ export function inferMaterialSector(material) {
     return MATERIAL_SECTORS[explicitSector];
   }
   const sup = String(material?.supplierName || "").toLowerCase();
+  if (sup.includes("basemix") || sup.includes("base mix")) {
+    return MATERIAL_SECTORS.BASEMIX;
+  }
   if (sup.includes("premix material") || /\bpremix\b/.test(sup)) {
     return MATERIAL_SECTORS.PREMIX;
   }
@@ -313,6 +400,7 @@ export function inferMaterialSector(material) {
   const matched = CATALOG_BY_LOWER.get(nameKey);
   if (matched) return MATERIAL_SECTORS[matched.sector];
   if (sup.includes("macro")) return MATERIAL_SECTORS.MACRO;
+  if (/\bbase\s*mix\b/i.test(nameKey)) return MATERIAL_SECTORS.BASEMIX;
   if (/\bpremix(ed)?\b/i.test(nameKey)) return MATERIAL_SECTORS.PREMIX;
   const cat = String(material?.category || "");
   if (cat === "Minerals & Salt" || cat === "Premix & Additives") return MATERIAL_SECTORS.MICRO_SLOW;
@@ -321,6 +409,7 @@ export function inferMaterialSector(material) {
 
 export function inferMovementTag(material) {
   const sec = inferMaterialSector(material);
+  if (sec.id === "BASEMIX") return "BASEMIX";
   if (sec.id === "PREMIX") return "PREMIX";
   const sup = String(material?.supplierName || "").toLowerCase();
   if (sup.includes("fast moving")) return "FAST MOVING";
@@ -335,6 +424,35 @@ export function inferMovementTag(material) {
   if (sec.id === "MICRO_FAST") return "FAST MOVING";
   if (sec.id === "MICRO_NON_MOVING") return "NON MOVING";
   return "SLOW MOVING";
+}
+
+export function classifyIngredientKind(materialOrLine) {
+  const sec = inferMaterialSector(materialOrLine || {});
+  if (sec.isBasemix) return "BASEMIX";
+  if (sec.isPremix) return "PREMIX";
+  const cat = String(materialOrLine?.category || "").trim();
+  if (cat === "Liquids & Oils") return "LIQUID";
+  return "RAW";
+}
+
+export function getIngredientKindMeta(kindOrItem) {
+  const kind =
+    typeof kindOrItem === "string" && ["RAW", "LIQUID", "PREMIX", "BASEMIX", "FINISHED_GOODS"].includes(kindOrItem.toUpperCase())
+      ? kindOrItem.toUpperCase()
+      : classifyIngredientKind(kindOrItem);
+  if (kind === "BASEMIX") {
+    return { id: "BASEMIX", label: "Basemix", shortLabel: "BASEMIX", pillClass: "pill-basemix", rowClass: "bom-line-basemix" };
+  }
+  if (kind === "PREMIX") {
+    return { id: "PREMIX", label: "Premix", shortLabel: "PREMIX", pillClass: "pill-premix", rowClass: "bom-line-premix" };
+  }
+  if (kind === "LIQUID") {
+    return { id: "LIQUID", label: "Liquid / Oil", shortLabel: "LIQUID", pillClass: "pill-liquid", rowClass: "bom-line-liquid" };
+  }
+  if (kind === "FINISHED_GOODS") {
+    return { id: "FINISHED_GOODS", label: "Finished Goods", shortLabel: "FG", pillClass: "pill-fg", rowClass: "bom-line-fg" };
+  }
+  return { id: "RAW", label: "Raw Material", shortLabel: "RAW", pillClass: "pill-raw", rowClass: "bom-line-raw" };
 }
 
 export function missingCatalogEntities(existingMaterials = [], isMicroFilter = null) {
@@ -367,11 +485,13 @@ export function buildUnifiedBomMaterialList({
     const sector = inferMaterialSector(m);
     const cat = RAW_CATEGORIES.includes(m.category) ? m.category : RAW_CATEGORIES[0];
     const stockKg = Math.max(0, Number(m.currentStockKg ?? prev?.currentStockKg ?? 0));
+    const ingredientKind = classifyIngredientKind({ ...m, category: cat, sector });
     byLower.set(key, {
       id: m.id || prev?.id || "",
       name: cleanName,
       category: cat,
       sector,
+      ingredientKind,
       movementTag: inferMovementTag(m),
       defaultInclusionPct: Math.max(0.1, Number(m.usageSharePct || prev?.defaultInclusionPct || 5)),
       currentStockKg: stockKg,
@@ -385,22 +505,53 @@ export function buildUnifiedBomMaterialList({
     });
   }
 
-  // 2. Remaining standard catalog items not yet in inventory
+  // 2. Saved Premix & Basemix BOM outputs not yet in inventory (so they're immediately selectable)
+  for (const bom of boms || []) {
+    const bType = inferBomType(bom);
+    if (bType !== "PREMIX" && bType !== "BASEMIX") continue;
+    const cleanName = String(bom?.productName || "").trim();
+    const key = cleanName.toLowerCase();
+    if (!cleanName || byLower.has(key)) continue;
+    const sector = bType === "BASEMIX" ? MATERIAL_SECTORS.BASEMIX : MATERIAL_SECTORS.PREMIX;
+    const defaultSupplier = bType === "BASEMIX" ? "Basemix Materials" : "Premix Materials";
+    byLower.set(key, {
+      id: "",
+      name: cleanName,
+      category: "Premix & Additives",
+      sector,
+      ingredientKind: bType,
+      movementTag: bType,
+      defaultInclusionPct: bType === "BASEMIX" ? 10 : 1,
+      currentStockKg: 0,
+      inInventory: false,
+      fromBomOutput: true,
+      sourceLabel: `Saved ${bType === "BASEMIX" ? "Basemix" : "Premix"} BOM (0 kg in stock)`,
+      supplierName: defaultSupplier,
+      reorderThresholdKg: bType === "BASEMIX" ? 200 : 50,
+      leadTimeDays: 2,
+      safetyDays: 1,
+      alertsEnabled: true
+    });
+  }
+
+  // 3. Remaining standard catalog items not yet in inventory
   for (const spec of FEED_MATERIAL_CATALOG) {
     const cleanName = String(spec.name || "").trim();
     const key = cleanName.toLowerCase();
     if (!cleanName || byLower.has(key)) continue;
+    const cat = RAW_CATEGORIES.includes(spec.category) ? spec.category : RAW_CATEGORIES[0];
     const sector = inferMaterialSector({
       name: cleanName,
-      category: spec.category,
+      category: cat,
       supplierName: spec.defaultSupplier
     });
     byLower.set(key, {
       id: "",
       name: cleanName,
-      category: RAW_CATEGORIES.includes(spec.category) ? spec.category : RAW_CATEGORIES[0],
+      category: cat,
       sector,
-      movementTag: spec.movementTag || inferMovementTag({ name: cleanName, category: spec.category }),
+      ingredientKind: classifyIngredientKind({ name: cleanName, category: cat, sector }),
+      movementTag: spec.movementTag || inferMovementTag({ name: cleanName, category: cat }),
       defaultInclusionPct: Math.max(0.1, Number(spec.defaultInclusionPct || 1)),
       currentStockKg: Math.max(0, Number(spec.defaultStockKg || 0)),
       inInventory: false,
@@ -413,7 +564,7 @@ export function buildUnifiedBomMaterialList({
     });
   }
 
-  // 3. Previously added/edited custom materials referenced across all saved BOMs or active draft lines
+  // 4. Previously added/edited custom materials referenced across all saved BOMs or active draft lines
   const historicalLines = [
     ...((boms || []).flatMap((bom) => bom?.lines || [])),
     ...((existingBom?.lines || [])),
@@ -423,17 +574,19 @@ export function buildUnifiedBomMaterialList({
     const cleanName = String(line?.materialName || "").trim();
     const key = cleanName.toLowerCase();
     if (!cleanName || byLower.has(key)) continue;
+    const cat = RAW_CATEGORIES.includes(line?.category) ? line.category : RAW_CATEGORIES[0];
     const matProxy = {
       name: cleanName,
-      category: line.category || RAW_CATEGORIES[0],
+      category: cat,
       supplierName: line.notes || ""
     };
     const sector = inferMaterialSector(matProxy);
     byLower.set(key, {
       id: String(line?.materialId || ""),
       name: cleanName,
-      category: RAW_CATEGORIES.includes(line?.category) ? line.category : RAW_CATEGORIES[0],
+      category: cat,
       sector,
+      ingredientKind: classifyIngredientKind({ ...matProxy, sector }),
       movementTag: inferMovementTag(matProxy),
       defaultInclusionPct: Math.max(0.1, Number(line?.inclusionPct || 1)),
       currentStockKg: 0,
@@ -447,13 +600,121 @@ export function buildUnifiedBomMaterialList({
     });
   }
 
-  const sectorOrder = (sec) => (sec?.isPremix ? 2 : sec?.isMicro ? 1 : 0);
+  const sectorOrder = (sec) => (sec?.isBasemix ? 3 : sec?.isPremix ? 2 : sec?.isMicro ? 1 : 0);
   return Array.from(byLower.values()).sort((a, b) => {
     if (a.inInventory !== b.inInventory) return a.inInventory ? -1 : 1;
     const rankDiff = sectorOrder(a.sector) - sectorOrder(b.sector);
     if (rankDiff !== 0) return rankDiff;
     return a.name.localeCompare(b.name);
   });
+}
+
+export function findMatchingBomForProduct(boms = [], productName = "", section = "", preferredType = "FINISHED_GOODS") {
+  const target = String(productName || "").trim().toLowerCase();
+  if (!target) return null;
+  const secTarget = String(section || "").trim().toLowerCase();
+  const candidates = (boms || []).filter(
+    (bom) =>
+      String(bom?.productName || "").trim().toLowerCase() === target &&
+      (!preferredType || inferBomType(bom) === preferredType)
+  );
+  if (!candidates.length) return null;
+  if (secTarget) {
+    const exactSec = candidates.find(
+      (bom) => String(bom?.section || "").trim().toLowerCase() === secTarget
+    );
+    if (exactSec) return exactSec;
+  }
+  return candidates[0];
+}
+
+export function computeBomStockPlan({
+  bom,
+  batchWeightKg,
+  rawMaterials = [],
+  addOutputToStock = undefined,
+  yieldLossPctOverride = undefined
+} = {}) {
+  const bomType = inferBomType(bom);
+  const bomMeta = getBomTypeMeta(bomType);
+  const safeBatchKg = Math.max(0.1, Number(batchWeightKg || bom?.batchBaseKg || 1000));
+  const safeYieldLoss = Math.min(
+    50,
+    Math.max(0, Number(yieldLossPctOverride !== undefined ? yieldLossPctOverride : bom?.yieldLossPct ?? 1.5))
+  );
+  const matById = new Map((rawMaterials || []).filter((m) => m?.id).map((m) => [m.id, m]));
+  const matByName = new Map(
+    (rawMaterials || []).map((m) => [String(m?.name || "").trim().toLowerCase(), m])
+  );
+
+  const deductions = (bom?.lines || []).map((line) => {
+    const name = String(line?.materialName || "").trim();
+    const key = name.toLowerCase();
+    const mat = (line?.materialId && matById.get(line.materialId)) || matByName.get(key) || null;
+    const pct = Math.max(0, Number(line?.inclusionPct || 0));
+    const requiredKg = Number(((safeBatchKg * pct) / 100).toFixed(2));
+    const beforeKg = mat ? Number(mat.currentStockKg || 0) : 0;
+    const afterKg = mat ? Number(Math.max(0, beforeKg - requiredKg).toFixed(2)) : 0;
+    const shortageKg = Number(Math.max(0, requiredKg - beforeKg).toFixed(2));
+    const kind = classifyIngredientKind(
+      mat || { name, category: line?.category, supplierName: line?.notes }
+    );
+    return {
+      material: mat,
+      materialId: mat?.id || line?.materialId || "",
+      materialName: mat?.name || name,
+      category: mat?.category || line?.category || RAW_CATEGORIES[0],
+      kind,
+      inclusionPct: pct,
+      requiredKg,
+      beforeKg,
+      afterKg,
+      shortageKg,
+      missingInInventory: !mat
+    };
+  });
+
+  const shortages = deductions.filter((d) => d.missingInInventory || d.shortageKg > 0.005);
+  const totalRequiredKg = Number(deductions.reduce((s, d) => s + d.requiredKg, 0).toFixed(2));
+
+  const isIntermediate = bomType === "PREMIX" || bomType === "BASEMIX";
+  const shouldAddOutput = addOutputToStock !== undefined ? Boolean(addOutputToStock) : isIntermediate;
+  const outputName = String(bom?.productName || "").trim();
+  const outputMat = isIntermediate ? matByName.get(outputName.toLowerCase()) || null : null;
+  const netOutputKg = Number(Math.max(0, safeBatchKg * (1 - safeYieldLoss / 100)).toFixed(2));
+  const outBeforeKg = outputMat ? Number(outputMat.currentStockKg || 0) : 0;
+  const outAfterKg = shouldAddOutput && isIntermediate
+    ? Number((outBeforeKg + netOutputKg).toFixed(2))
+    : outBeforeKg;
+
+  return {
+    bomType,
+    bomMeta,
+    batchWeightKg: safeBatchKg,
+    yieldLossPct: safeYieldLoss,
+    deductions,
+    shortages,
+    totalRequiredKg,
+    hasMissingOrShort: shortages.length > 0,
+    matchedCount: deductions.filter((d) => Boolean(d.material?.id)).length,
+    output: isIntermediate
+      ? {
+          material: outputMat,
+          materialId: outputMat?.id || "",
+          materialName: outputMat?.name || outputName,
+          sector: bomType === "BASEMIX" ? MATERIAL_SECTORS.BASEMIX : MATERIAL_SECTORS.PREMIX,
+          supplierName: bomMeta.supplierDefault,
+          category: "Premix & Additives",
+          grossKg: safeBatchKg,
+          yieldLossPct: safeYieldLoss,
+          netOutputKg,
+          beforeKg: outBeforeKg,
+          afterKg: outAfterKg,
+          shouldAdd: shouldAddOutput,
+          shouldCreate: shouldAddOutput && !outputMat
+        }
+      : null
+  };
 }
 
 export function filterUnifiedBomMaterials(unifiedMaterials = [], query = "") {
@@ -1082,7 +1343,10 @@ export function computeRawMaterialForecasts({
 
   const bomByProdLower = new Map();
   for (const bom of boms) {
-    bomByProdLower.set(String(bom.productName || "").trim().toLowerCase(), bom);
+    const key = String(bom.productName || "").trim().toLowerCase();
+    if (!bomByProdLower.has(key) || inferBomType(bom) === "FINISHED_GOODS") {
+      bomByProdLower.set(key, bom);
+    }
   }
   const activeSchedules = includeScheduledDemand
     ? schedules.filter((s) => s.status === "Scheduled" || s.status === "In Progress")
@@ -2238,7 +2502,7 @@ export function buildBomCreatePayload(uid, input, serverTimestampValue) {
     batchBaseKg: Math.min(100000, Math.max(1, Number(input.batchBaseKg || 1000))),
     yieldLossPct: Math.min(50, Math.max(0, Number(input.yieldLossPct || 1.5))),
     lines,
-    notes: String(input.notes || "").trim().slice(0, 300),
+    notes: formatBomNotesWithType(input.bomType || inferBomType(input), input.notes),
     createdAt: serverTimestampValue,
     updatedAt: serverTimestampValue
   };
@@ -3553,17 +3817,23 @@ export function buildMultiTabBranchSnapshotPayload({
       let readyFormulas = 0;
       const rows = branchBoms.map((bom) => {
         const effectiveBase = scaleOverrideKg || Number(bom.batchBaseKg || 1000);
+        const bomMeta = getBomTypeMeta(bom);
         let macroPct = 0;
         let microPct = 0;
+        let liquidPct = 0;
         let premixPct = 0;
+        let basemixPct = 0;
         let minBatches = Infinity;
         for (const l of bom.lines || []) {
           const pct = Number(l.inclusionPct || 0);
           const reqKg = (effectiveBase * pct) / 100;
           const nameLower = String(l.materialName || "").trim().toLowerCase();
           const mat = matById.get(l.materialId) || matByName.get(nameLower);
+          const kind = classifyIngredientKind(mat || { name: l.materialName, category: l.category, supplierName: l.notes });
           const sector = inferMaterialSector(mat || { name: l.materialName, category: l.category, supplierName: l.notes });
-          if (sector.isPremix) premixPct += pct;
+          if (kind === "BASEMIX") basemixPct += pct;
+          else if (kind === "PREMIX") premixPct += pct;
+          else if (kind === "LIQUID") liquidPct += pct;
           else if (sector.isMicro) microPct += pct;
           else macroPct += pct;
           const onHand = mat ? Number(mat.currentStockKg || 0) : 0;
@@ -3573,9 +3843,12 @@ export function buildMultiTabBranchSnapshotPayload({
         const readyBatches = Number.isFinite(minBatches) ? minBatches : 0;
         if (readyBatches >= 1) readyFormulas += 1;
         const readinessLabel = readyBatches >= 3 ? "Healthy" : readyBatches >= 1 ? "Low Watch" : "Short";
-        const premixPart = premixPct > 0 ? ` / Premix ${premixPct.toFixed(0)}%` : "";
+        const parts = [`Raw ${macroPct.toFixed(0)}%`, `Micro ${microPct.toFixed(0)}%`];
+        if (liquidPct > 0) parts.push(`Liquid ${liquidPct.toFixed(0)}%`);
+        if (premixPct > 0) parts.push(`Premix ${premixPct.toFixed(0)}%`);
+        if (basemixPct > 0) parts.push(`Basemix ${basemixPct.toFixed(0)}%`);
         return {
-          label: `${displayProductNameForSection(bom.productName, bom.section)} [${bom.section || "—"}]\nBatch ${formatKg(effectiveBase)} kg • ${(bom.lines || []).length} ingr (Macro ${macroPct.toFixed(0)}% / Micro ${microPct.toFixed(0)}%${premixPart})`,
+          label: `[${bomMeta.shortLabel.toUpperCase()}] ${displayProductNameForSection(bom.productName, bom.section)} [${bom.section || "—"}]\nBatch ${formatKg(effectiveBase)} kg • ${(bom.lines || []).length} ingr (${parts.join(" / ")})`,
           value: `${readyBatches} batches\n(${readinessLabel})`
         };
       });

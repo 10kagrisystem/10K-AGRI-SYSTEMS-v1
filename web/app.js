@@ -88,6 +88,8 @@ import {
   buildWebInviteLink,
   buildWorkspaceInviteCode,
   buildWorkspaceInvitePayload,
+  classifyIngredientKind,
+  computeBomStockPlan,
   computeDailyLogFingerprint,
   computeDailyLogs,
   computeHeaderSyncStatus,
@@ -97,13 +99,16 @@ import {
   countRecordsUsingPlant,
   effectiveDispatchWeightKg,
   extractPlantFromWorkspaceName,
+  findMatchingBomForProduct,
   findMatchingInviteByCodeOrLink,
   formatPlantWorkspaceName,
   generatePendingInvitePass,
+  getBomTypeMeta,
   getConfiguredWorkspacePlants,
   getDefaultSnapshotModulesForBranch,
   getSnapshotBranchKeys,
   getWorkspaceSyncErrorSummary,
+  inferBomType,
   isAppCheckOrAuthError,
   isCloudAiFallbackableError,
   makeDocId,
@@ -124,12 +129,12 @@ import {
   sanitizePlantSectionsList,
   summarizeSelectedOrders,
   todayIsoDate
-} from "./operations.js?v=20261217b";
+} from "./operations.js?v=20261221a";
 import {
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261217b";
+} from "./snapshot.js?v=20261221a";
 import {
   escapeHtml,
   formatNum,
@@ -149,7 +154,7 @@ import {
   renderScheduleTab,
   renderSummaryTab,
   renderTeamTab
-} from "./views.js?v=20261217b";
+} from "./views.js?v=20261221a";
 import {
   closeModal,
   openAdjustRawModal,
@@ -170,6 +175,7 @@ import {
   openMultiOrderScheduleModal,
   openMultiSkuModal,
   openOrderModal,
+  openProduceBomBatchModal,
   openRawMaterialModal,
   openReprocessModal,
   openRestoreJsonModal,
@@ -177,7 +183,7 @@ import {
   openSelectiveResetModal,
   openSkuModal,
   openSkuTemplateModal
-} from "./modals.js?v=20261217b";
+} from "./modals.js?v=20261221a";
 
 const firebaseApp = initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(firebaseApp);
@@ -194,8 +200,8 @@ const TABS = [
   { id: "dispatched", label: "Dispatched", subtitle: "Delivery receipts, returns & gate holds" },
   { id: "schedule", label: "Schedule", subtitle: "Planned milling queue & priorities" },
   { id: "recovery", label: "Recovery & Logs", subtitle: "Production batches, daily plant log & section monitor" },
-  { id: "materials", label: "Raw Materials", subtitle: "Macro, Micro & Premix stock, demand simulator & restock" },
-  { id: "bom", label: "Feed BOM", subtitle: "Bill of Materials recipes, Macro/Micro/Premix breakdown & batch stock readiness" },
+  { id: "materials", label: "Raw Materials", subtitle: "Raw, Liquid, Premix & Basemix stock, demand simulator & restock" },
+  { id: "bom", label: "Feed BOM", subtitle: "3-stage formulations: Premix → Basemix → Finished Goods with stock deductions" },
   { id: "reprocess", label: "Reprocess", subtitle: "Returned feed quarantine & inventory restoration" },
   { id: "customers", label: "Customers", subtitle: "Customer directory & fulfillment summary" },
   { id: "reports", label: "Reports", subtitle: "CSV, Excel, PDF, Messenger/Email sharing, JSON backup & reset" },
@@ -276,6 +282,7 @@ const state = {
   rawIncludeScheduled: false,
   rawLeadOverrideDays: null,
   bomBatchScaleKg: null,
+  bomTypeFilter: "ALL",
   reprocessFilter: "ALL",
   reportStartDate: todayIsoDate(),
   reportEndDate: todayIsoDate(),
@@ -428,6 +435,94 @@ async function commitOperationsInChunks(ops) {
     await deleteDoc(op.ref);
     await setDoc(op.ref, op.data);
   }
+}
+
+function buildBomStockFirestoreOps(ownerId, plan, dateStr = todayIsoDate()) {
+  const ops = [];
+  const aggregated = new Map();
+  let deductedTotalKg = 0;
+
+  for (const d of plan?.deductions || []) {
+    if (!d.material?.id || d.requiredKg <= 0) continue;
+    const prev = aggregated.get(d.material.id);
+    if (prev) {
+      prev.requiredKg += d.requiredKg;
+    } else {
+      aggregated.set(d.material.id, { material: d.material, requiredKg: d.requiredKg });
+    }
+    deductedTotalKg += d.requiredKg;
+  }
+
+  const outputMatId = plan?.output?.shouldAdd && plan.output.material?.id ? plan.output.material.id : "";
+  for (const [matId, entry] of aggregated.entries()) {
+    const beforeKg = Number(entry.material.currentStockKg || 0);
+    let nextStockKg = Math.max(0, Number((beforeKg - entry.requiredKg).toFixed(2)));
+    if (matId === outputMatId) {
+      nextStockKg = Number((nextStockKg + Number(plan.output.netOutputKg || 0)).toFixed(2));
+    }
+    ops.push({
+      type: "update",
+      ref: doc(db, "users", ownerId, "raw_materials", matId),
+      data: buildRawMaterialUpdatePayload(
+        {
+          ...entry.material,
+          currentStockKg: nextStockKg,
+          lastRestockedDate: matId === outputMatId ? dateStr : entry.material.lastRestockedDate || dateStr
+        },
+        serverTimestamp()
+      )
+    });
+  }
+
+  if (plan?.output?.shouldAdd && plan.output.netOutputKg > 0) {
+    if (plan.output.material?.id) {
+      if (!aggregated.has(plan.output.material.id)) {
+        const nextOutStock = Number(
+          (Number(plan.output.material.currentStockKg || 0) + Number(plan.output.netOutputKg || 0)).toFixed(2)
+        );
+        ops.push({
+          type: "update",
+          ref: doc(db, "users", ownerId, "raw_materials", plan.output.material.id),
+          data: buildRawMaterialUpdatePayload(
+            {
+              ...plan.output.material,
+              currentStockKg: nextOutStock,
+              lastRestockedDate: dateStr
+            },
+            serverTimestamp()
+          )
+        });
+      }
+    } else if (plan.output.materialName) {
+      const newMatId = makeDocId("raw");
+      ops.push({
+        type: "set",
+        ref: doc(db, "users", ownerId, "raw_materials", newMatId),
+        data: buildRawMaterialCreatePayload(
+          ownerId,
+          {
+            name: plan.output.materialName,
+            category: plan.output.category || "Premix & Additives",
+            currentStockKg: plan.output.netOutputKg,
+            reorderThresholdKg: plan.bomType === "BASEMIX" ? 150 : 50,
+            usageSharePct: plan.bomType === "BASEMIX" ? 10 : 1,
+            leadTimeDays: 2,
+            safetyDays: 1,
+            supplierName: plan.output.supplierName || plan.bomMeta.supplierDefault,
+            alertsEnabled: true,
+            lastRestockedDate: dateStr
+          },
+          serverTimestamp()
+        )
+      });
+    }
+  }
+
+  return {
+    ops,
+    deductedCount: aggregated.size,
+    deductedTotalKg: Number(deductedTotalKg.toFixed(2))
+  };
 }
 
 let dailyAutoSaveTimer = null;
@@ -3157,10 +3252,44 @@ const modalActions = {
           data: batchPayload
         }
       ];
+
+      let deductedCount = 0;
+      let deductedTotalKg = 0;
+      if (input.deductFromBom !== false) {
+        const matchedBom = findMatchingBomForProduct(
+          state.boms || [],
+          schedule.productName,
+          schedule.section,
+          "FINISHED_GOODS"
+        );
+        if (matchedBom) {
+          const plan = computeBomStockPlan({
+            bom: matchedBom,
+            batchWeightKg: batchPayload.actualRecoveredKg,
+            rawMaterials: state.rawMaterials || [],
+            addOutputToStock: false
+          });
+          const stockOps = buildBomStockFirestoreOps(ownerId, plan, input.date || todayIsoDate());
+          ops.push(...stockOps.ops);
+          deductedCount = stockOps.deductedCount;
+          deductedTotalKg = stockOps.deductedTotalKg;
+        }
+      }
+
       await commitOperationsInChunks(ops);
       closeModal();
-      showToast(`Completed schedule and logged ${batchPayload.bagsProduced} bags.`);
-      logBreadcrumb({ category: "Schedule", action: "Completed Milling Run", details: `${schedule.productName} (${batchPayload.bagsProduced} bags)`, entityRef: schedule.id, severity: "Success" });
+      showToast(
+        deductedCount > 0
+          ? `Completed run, logged ${batchPayload.bagsProduced} bags & deducted ${deductedCount} material(s) (${formatNum(deductedTotalKg, 1)} kg).`
+          : `Completed schedule and logged ${batchPayload.bagsProduced} bags.`
+      );
+      logBreadcrumb({
+        category: "Schedule",
+        action: "Completed Milling Run",
+        details: `${schedule.productName} (${batchPayload.bagsProduced} bags${deductedCount > 0 ? `, -${formatNum(deductedTotalKg, 1)} kg materials` : ""})`,
+        entityRef: schedule.id,
+        severity: "Success"
+      });
     } catch (err) {
       showToast(err?.message || "Failed to complete schedule.");
     }
@@ -3180,10 +3309,51 @@ const modalActions = {
       } else {
         const id = makeDocId("bat");
         const payload = buildBatchCreatePayload(ownerId, input, serverTimestamp());
-        await setDoc(doc(db, "users", ownerId, "production_batches", id), payload);
+        const ops = [
+          {
+            type: "set",
+            ref: doc(db, "users", ownerId, "production_batches", id),
+            data: payload
+          }
+        ];
+
+        let deductedCount = 0;
+        let deductedTotalKg = 0;
+        if (input.deductFromBom !== false) {
+          const matchedBom = findMatchingBomForProduct(
+            state.boms || [],
+            payload.productName,
+            payload.section,
+            "FINISHED_GOODS"
+          );
+          if (matchedBom) {
+            const plan = computeBomStockPlan({
+              bom: matchedBom,
+              batchWeightKg: payload.actualRecoveredKg,
+              rawMaterials: state.rawMaterials || [],
+              addOutputToStock: false
+            });
+            const stockOps = buildBomStockFirestoreOps(ownerId, plan, payload.date || todayIsoDate());
+            ops.push(...stockOps.ops);
+            deductedCount = stockOps.deductedCount;
+            deductedTotalKg = stockOps.deductedTotalKg;
+          }
+        }
+
+        await commitOperationsInChunks(ops);
         closeModal();
-        showToast(`Logged ${payload.bagsProduced} bags of ${payload.productName}.`);
-        logBreadcrumb({ category: "Recovery", action: "Logged Batch", details: `${payload.productName} (${payload.bagsProduced} bags)`, entityRef: id, severity: "Success" });
+        showToast(
+          deductedCount > 0
+            ? `Logged ${payload.bagsProduced} bags & deducted ${deductedCount} BOM material(s) (${formatNum(deductedTotalKg, 1)} kg).`
+            : `Logged ${payload.bagsProduced} bags of ${payload.productName}.`
+        );
+        logBreadcrumb({
+          category: "Recovery",
+          action: "Logged Batch",
+          details: `${payload.productName} (${payload.bagsProduced} bags${deductedCount > 0 ? `, -${formatNum(deductedTotalKg, 1)} kg materials` : ""})`,
+          entityRef: id,
+          severity: "Success"
+        });
       }
     } catch (err) {
       showToast(err?.message || "Failed to save batch.");
@@ -3290,6 +3460,8 @@ const modalActions = {
       return;
     }
     try {
+      const bomType = inferBomType(input);
+      const bomMeta = getBomTypeMeta(bomType);
       const existingByLower = new Map(
         state.rawMaterials.map((m) => [String(m.name || "").trim().toLowerCase(), m])
       );
@@ -3297,7 +3469,26 @@ const modalActions = {
       const rawOps = [];
       const createdRecords = [];
 
-      for (const spec of missingInventoryToCreate || []) {
+      const specsToEnsure = [...(missingInventoryToCreate || [])];
+      if ((bomType === "PREMIX" || bomType === "BASEMIX") && String(input.productName || "").trim()) {
+        const outName = String(input.productName).trim();
+        const outKey = outName.toLowerCase();
+        if (!existingByLower.has(outKey) && !specsToEnsure.some((s) => String(s?.name || "").trim().toLowerCase() === outKey)) {
+          specsToEnsure.push({
+            name: outName,
+            category: "Premix & Additives",
+            currentStockKg: 0,
+            reorderThresholdKg: bomType === "BASEMIX" ? 150 : 50,
+            usageSharePct: bomType === "BASEMIX" ? 10 : 1,
+            leadTimeDays: 2,
+            safetyDays: 1,
+            supplierName: bomMeta.supplierDefault,
+            alertsEnabled: true
+          });
+        }
+      }
+
+      for (const spec of specsToEnsure) {
         const cleanName = String(spec?.name || "").trim();
         const key = cleanName.toLowerCase();
         if (!cleanName || existingByLower.has(key) || createdIdByLower.has(key)) continue;
@@ -3328,7 +3519,7 @@ const modalActions = {
           materialId: line.materialId || matched?.id || createdId || ""
         };
       });
-      const resolvedInput = { ...input, lines: resolvedLines };
+      const resolvedInput = { ...input, bomType, lines: resolvedLines };
 
       if (existingBom?.id) {
         await updateDoc(
@@ -3338,10 +3529,10 @@ const modalActions = {
         closeModal();
         showToast(
           rawOps.length
-            ? `Updated BOM for ${resolvedInput.productName} & synced ${rawOps.length} raw material(s).`
-            : `Updated BOM for ${resolvedInput.productName}.`
+            ? `Updated ${bomMeta.label} for ${resolvedInput.productName} & synced ${rawOps.length} material(s).`
+            : `Updated ${bomMeta.label} for ${resolvedInput.productName}.`
         );
-        logBreadcrumb({ category: "Inventory", action: "Updated Feed BOM", details: resolvedInput.productName, entityRef: existingBom.id, severity: "Success" });
+        logBreadcrumb({ category: "Inventory", action: `Updated ${bomMeta.label}`, details: resolvedInput.productName, entityRef: existingBom.id, severity: "Success" });
       } else {
         const id = makeDocId("bom");
         const payload = buildBomCreatePayload(ownerId, resolvedInput, serverTimestamp());
@@ -3349,13 +3540,82 @@ const modalActions = {
         closeModal();
         showToast(
           rawOps.length
-            ? `Created BOM for ${payload.productName} & synced ${rawOps.length} raw material(s).`
-            : `Created BOM for ${payload.productName}.`
+            ? `Created ${bomMeta.label} for ${payload.productName} & synced ${rawOps.length} material(s).`
+            : `Created ${bomMeta.label} for ${payload.productName}.`
         );
-        logBreadcrumb({ category: "Inventory", action: "Created Feed BOM", details: payload.productName, entityRef: id, severity: "Success" });
+        logBreadcrumb({ category: "Inventory", action: `Created ${bomMeta.label}`, details: payload.productName, entityRef: id, severity: "Success" });
       }
     } catch (err) {
       showToast(err?.message || "Failed to save BOM.");
+    }
+  },
+
+  async produceBomBatch(bom, input) {
+    const ownerId = state.activeWorkspaceOwnerId;
+    try {
+      const plan = computeBomStockPlan({
+        bom,
+        batchWeightKg: input.batchWeightKg,
+        rawMaterials: state.rawMaterials || [],
+        addOutputToStock: input.addOutputToStock,
+        yieldLossPctOverride: input.yieldLossPct
+      });
+      const dateStr = input.date || todayIsoDate();
+      const stockOps = buildBomStockFirestoreOps(ownerId, plan, dateStr);
+      const ops = [...stockOps.ops];
+
+      const isFg = plan.bomType === "FINISHED_GOODS";
+      let loggedBatchId = "";
+      if (isFg && input.logFinishedBatch) {
+        loggedBatchId = makeDocId("bat");
+        const bagWt = Math.max(0.1, Number(input.bagWeightKg || 25));
+        const bags = Math.max(1, Number(input.bagsProduced || Math.round(plan.batchWeightKg / bagWt)));
+        const netFgKg = Number(Math.max(0.1, plan.batchWeightKg * (1 - plan.yieldLossPct / 100)).toFixed(2));
+        ops.push({
+          type: "set",
+          ref: doc(db, "users", ownerId, "production_batches", loggedBatchId),
+          data: buildBatchCreatePayload(
+            ownerId,
+            {
+              date: dateStr,
+              section: bom.section,
+              productName: bom.productName,
+              bagsProduced: bags,
+              bagWeightKg: bagWt,
+              actualRecoveredKg: netFgKg,
+              remarks: input.remarks || `${plan.bomMeta.label} production`
+            },
+            serverTimestamp()
+          )
+        });
+      }
+
+      if (!ops.length) {
+        showToast("No stock updates were generated (ingredients not yet in inventory).");
+        return;
+      }
+
+      await commitOperationsInChunks(ops);
+      closeModal();
+
+      const outText =
+        plan.output && plan.output.shouldAdd
+          ? ` • +${formatNum(plan.output.netOutputKg, 1)} kg ${plan.bomMeta.shortLabel} added`
+          : loggedBatchId
+            ? ` • Finished Goods batch logged`
+            : "";
+      showToast(
+        `Produced ${formatNum(plan.batchWeightKg, 1)} kg of ${bom.productName}: deducted ${stockOps.deductedCount} material(s) (${formatNum(stockOps.deductedTotalKg, 1)} kg)${outText}.`
+      );
+      logBreadcrumb({
+        category: "Inventory",
+        action: `Produced ${plan.bomMeta.label}`,
+        details: `${bom.productName} (${formatNum(plan.batchWeightKg, 1)} kg • -${formatNum(stockOps.deductedTotalKg, 1)} kg stock${outText})`,
+        entityRef: bom.id || loggedBatchId,
+        severity: "Success"
+      });
+    } catch (err) {
+      showToast(err?.message || "Failed to produce BOM batch.");
     }
   },
 
@@ -4791,7 +5051,7 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
   viewRoot.querySelectorAll("[data-complete-schedule]").forEach((btn) => {
     btn.onclick = () => {
       const sch = state.schedules.find((x) => x.id === btn.dataset.completeSchedule);
-      if (sch) openCompleteScheduleModal(sch, modalActions);
+      if (sch) openCompleteScheduleModal(sch, modalActions, state);
     };
   });
 
@@ -5082,7 +5342,7 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
   if (restoreCatBtn) {
     restoreCatBtn.onclick = async () => {
       const sub = state.materialsSubTab;
-      if (sub === "premix") return;
+      if (sub === "premix" || sub === "basemix" || sub === "liquid") return;
       const isMicro = sub === "micro" ? true : sub === "macro" ? false : null;
       const missing = missingCatalogEntities(state.rawMaterials, isMicro);
       if (!missing.length) return;
@@ -5120,7 +5380,15 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
     rawAddBtn.onclick = () => {
       const sub = state.materialsSubTab;
       const defaultSector =
-        sub === "premix" ? "PREMIX" : sub === "micro" ? "MICRO_FAST" : "MACRO";
+        sub === "basemix"
+          ? "BASEMIX"
+          : sub === "premix"
+            ? "PREMIX"
+            : sub === "liquid"
+              ? "LIQUID"
+              : sub === "micro"
+                ? "MICRO_FAST"
+                : "MACRO";
       openRawMaterialModal(null, modalActions, { defaultSector });
     };
   }
@@ -5133,6 +5401,16 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
   const rawAddPremixEmptyBtn = document.getElementById("raw-add-premix-empty-btn");
   if (rawAddPremixEmptyBtn) {
     rawAddPremixEmptyBtn.onclick = () => openRawMaterialModal(null, modalActions, { defaultSector: "PREMIX" });
+  }
+
+  const rawAddBasemixBtn = document.getElementById("raw-add-basemix-btn");
+  if (rawAddBasemixBtn) {
+    rawAddBasemixBtn.onclick = () => openRawMaterialModal(null, modalActions, { defaultSector: "BASEMIX" });
+  }
+
+  const rawAddBasemixEmptyBtn = document.getElementById("raw-add-basemix-empty-btn");
+  if (rawAddBasemixEmptyBtn) {
+    rawAddBasemixEmptyBtn.onclick = () => openRawMaterialModal(null, modalActions, { defaultSector: "BASEMIX" });
   }
 
   const rawMultSel = document.getElementById("raw-mult-select");
@@ -5202,8 +5480,25 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
     };
   });
 
+  viewRoot.querySelectorAll("[data-bom-type-filter]").forEach((btn) => {
+    btn.onclick = () => {
+      state.bomTypeFilter = btn.dataset.bomTypeFilter || "ALL";
+      render();
+    };
+  });
+
   const bomAddBtn = document.getElementById("bom-add-btn");
-  if (bomAddBtn) bomAddBtn.onclick = () => openBomModal(state, null, modalActions);
+  if (bomAddBtn) bomAddBtn.onclick = () => openBomModal(state, null, modalActions, { defaultBomType: "FINISHED_GOODS" });
+
+  const bomAddPremixBomBtn = document.getElementById("bom-add-premix-bom-btn");
+  if (bomAddPremixBomBtn) {
+    bomAddPremixBomBtn.onclick = () => openBomModal(state, null, modalActions, { defaultBomType: "PREMIX" });
+  }
+
+  const bomAddBasemixBomBtn = document.getElementById("bom-add-basemix-bom-btn");
+  if (bomAddBasemixBomBtn) {
+    bomAddBasemixBomBtn.onclick = () => openBomModal(state, null, modalActions, { defaultBomType: "BASEMIX" });
+  }
 
   const bomAddRawBtn = document.getElementById("bom-add-raw-btn");
   if (bomAddRawBtn) bomAddRawBtn.onclick = () => openRawMaterialModal(null, modalActions);
@@ -5211,6 +5506,11 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
   const bomAddPremixBtn = document.getElementById("bom-add-premix-btn");
   if (bomAddPremixBtn) {
     bomAddPremixBtn.onclick = () => openRawMaterialModal(null, modalActions, { defaultSector: "PREMIX" });
+  }
+
+  const bomAddBasemixBtn = document.getElementById("bom-add-basemix-btn");
+  if (bomAddBasemixBtn) {
+    bomAddBasemixBtn.onclick = () => openRawMaterialModal(null, modalActions, { defaultSector: "BASEMIX" });
   }
 
   const bomSecFilter = document.getElementById("bom-section-filter");
@@ -5230,11 +5530,19 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
     bomResetBtn.onclick = () => {
       setActivePlantFilter("ALL");
       state.bomBatchScaleKg = null;
+      state.bomTypeFilter = "ALL";
       state.searchText = "";
       render();
       showToast("Reset Feed BOM filters and batch scale.");
     };
   }
+
+  viewRoot.querySelectorAll("[data-produce-bom]").forEach((btn) => {
+    btn.onclick = () => {
+      const bom = state.boms.find((x) => x.id === btn.dataset.produceBom);
+      if (bom) openProduceBomBatchModal(state, bom, modalActions);
+    };
+  });
 
   viewRoot.querySelectorAll("[data-edit-bom]").forEach((btn) => {
     btn.onclick = () => {
@@ -5609,15 +5917,19 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
       } else if (state.activeTab === "bom") {
         const bomRows = [];
         for (const bom of state.boms) {
+          const bomMeta = getBomTypeMeta(bom);
           const baseKg = Number(state.bomBatchScaleKg || bom.batchBaseKg || 1000);
           for (const l of bom.lines || []) {
             const pct = Number(l.inclusionPct || 0);
             const reqKg = (baseKg * pct) / 100;
+            const kind = classifyIngredientKind({ name: l.materialName, category: l.category, supplierName: l.notes });
             bomRows.push([
+              bomMeta.shortLabel,
               bom.productName,
               bom.section,
               baseKg,
               bom.yieldLossPct ?? 1.5,
+              kind,
               l.materialName,
               l.category || "",
               pct.toFixed(2),
@@ -5627,7 +5939,7 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
         }
         downloadCsv(
           `feedmill_feed_boms_${todayIsoDate()}.csv`,
-          ["Product", "Section", "Batch Base Kg", "Yield Loss %", "Ingredient", "Category", "Inclusion %", "Required Kg"],
+          ["BOM Stage", "Product", "Section", "Batch Base Kg", "Yield Loss %", "Ingredient Type", "Ingredient", "Category", "Inclusion %", "Required Kg"],
           bomRows
         );
       }

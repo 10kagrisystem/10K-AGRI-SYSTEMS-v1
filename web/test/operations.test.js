@@ -73,6 +73,8 @@ import {
   buildWebInviteLink,
   buildWorkspaceInviteCode,
   buildWorkspaceInvitePayload,
+  classifyIngredientKind,
+  computeBomStockPlan,
   computeDailyLogFingerprint,
   computeDailyLogs,
   computeHeaderSyncStatus,
@@ -82,13 +84,18 @@ import {
   displayProductNameForSection,
   extractPlantFromWorkspaceName,
   filterUnifiedBomMaterials,
+  findMatchingBomForProduct,
   findMatchingExistingSku,
   findMatchingInviteByCodeOrLink,
   formatBags,
+  formatBomNotesWithType,
   formatKg,
   formatPlantWorkspaceName,
   formatSupplierTagForSector,
   generatePendingInvitePass,
+  getBomTypeMeta,
+  getIngredientKindMeta,
+  inferBomType,
   inferMaterialSector,
   inferMovementTag,
   missingCatalogEntities,
@@ -98,6 +105,7 @@ import {
   normalizeSnapshotModulesList,
   orderedSectionsForNames,
   parseBulkBatchRows,
+  stripBomTypeTag,
   parseBulkSkuCsv,
   parseCsvTable,
   parseHtmlTableToRows,
@@ -1940,7 +1948,8 @@ test("Premix Materials sector classification, supplier formatting, Feed BOM pool
   });
   const bomTable = bomSnapshot.tables.find((t) => t.leftHeader.startsWith("FEED BOM"));
   assert.ok(bomTable);
-  assert.match(bomTable.rows[0].label, /Macro 98% \/ Micro 0% \/ Premix 2%/);
+  assert.match(bomTable.rows[0].label, /\[FINISHED GOODS\]/);
+  assert.match(bomTable.rows[0].label, /Raw 98% \/ Micro 0% \/ Premix 2%/);
 });
 
 test("editable plants: configure, add, rename, delete, and propagate across payloads, reports, snapshots, CSV import, and AgriBot", async () => {
@@ -2102,6 +2111,213 @@ test("editable plants: configure, add, rename, delete, and propagate across payl
   );
   assert.equal(matchedInvite?.plantSection, "MALOLOS PLANT");
 });
+
+test("3-stage Feed BOM supports BASEMIX sector, distinct ingredient kinds, and notes encoding", () => {
+  assert.ok(MATERIAL_SECTOR_OPTIONS.some((s) => s.id === "BASEMIX" && /Basemix/i.test(s.label)));
+  assert.equal(formatSupplierTagForSector("BASEMIX", ""), "Basemix Materials");
+  assert.equal(formatSupplierTagForSector("BASEMIX", "Premix • Custom Blend"), "Basemix • Custom Blend");
+
+  const bmSector = inferMaterialSector({ name: "Grower Concentrate", category: "Premix & Additives", supplierName: "Basemix Materials" });
+  assert.equal(bmSector.id, "BASEMIX");
+  assert.equal(bmSector.isBasemix, true);
+  assert.equal(bmSector.isPremix, false);
+  assert.equal(bmSector.isMicro, false);
+  assert.equal(inferMovementTag({ name: "Grower Concentrate", supplierName: "Basemix Materials" }), "BASEMIX");
+
+  // Infer from name when category is Premix & Additives
+  assert.equal(inferMaterialSector({ name: "Starter Basemix A", category: "Premix & Additives" }).id, "BASEMIX");
+
+  // Distinct ingredient kinds: RAW, LIQUID, PREMIX, BASEMIX
+  assert.equal(classifyIngredientKind({ name: "Whole Yellow Corn", category: "Grains & Energy" }), "RAW");
+  assert.equal(classifyIngredientKind({ name: "Coco Oil", category: "Liquids & Oils" }), "LIQUID");
+  assert.equal(classifyIngredientKind({ name: "Vitamin Pack", category: "Premix & Additives", supplierName: "Premix Materials" }), "PREMIX");
+  assert.equal(classifyIngredientKind({ name: "Grower Basemix", category: "Premix & Additives", supplierName: "Basemix Materials" }), "BASEMIX");
+  assert.equal(getIngredientKindMeta("LIQUID").pillClass, "pill-liquid");
+  assert.equal(getIngredientKindMeta("PREMIX").pillClass, "pill-premix");
+  assert.equal(getIngredientKindMeta("BASEMIX").pillClass, "pill-basemix");
+  assert.equal(getIngredientKindMeta("FINISHED_GOODS").pillClass, "pill-fg");
+
+  // Stage notes encoding & backwards compatibility
+  const premixPayload = buildBomCreatePayload(
+    "u1",
+    {
+      bomType: "PREMIX",
+      productName: "Swine Vitamin Premix",
+      section: "SAN ROQUE",
+      batchBaseKg: 100,
+      yieldLossPct: 1,
+      notes: "High potency vitamin pack",
+      lines: [{ materialId: "m1", materialName: "L-Lysine HCI", category: "Premix & Additives", inclusionPct: 100 }]
+    },
+    "TS"
+  );
+  assert.equal(premixPayload.notes, "[Premix BOM] High potency vitamin pack");
+  assert.equal(inferBomType(premixPayload), "PREMIX");
+  assert.equal(stripBomTypeTag(premixPayload.notes), "High potency vitamin pack");
+
+  const basemixPayload = buildBomCreatePayload(
+    "u1",
+    {
+      bomType: "BASEMIX",
+      productName: "Swine Grower Basemix",
+      section: "SAN ROQUE",
+      batchBaseKg: 500,
+      yieldLossPct: 2,
+      notes: "",
+      lines: [{ materialId: "m2", materialName: "Swine Vitamin Premix", category: "Premix & Additives", inclusionPct: 20 }]
+    },
+    "TS"
+  );
+  assert.equal(basemixPayload.notes, "[Basemix BOM]");
+  assert.equal(inferBomType(basemixPayload), "BASEMIX");
+  assert.equal(formatBomNotesWithType("FINISHED_GOODS", "[Basemix BOM] Legacy note"), "Legacy note");
+
+  const fgPayload = buildBomCreatePayload(
+    "u1",
+    {
+      productName: "GROWER PELLET",
+      section: "SAN ROQUE",
+      batchBaseKg: 1000,
+      yieldLossPct: 1.5,
+      notes: "Standard FG",
+      lines: [{ materialId: "m3", materialName: "Swine Grower Basemix", category: "Premix & Additives", inclusionPct: 10 }]
+    },
+    "TS"
+  );
+  assert.equal(fgPayload.notes, "Standard FG");
+  assert.equal(inferBomType(fgPayload), "FINISHED_GOODS");
+  assert.equal(getBomTypeMeta(fgPayload).stageNumber, 3);
+});
+
+test("buildUnifiedBomMaterialList includes saved Premix & Basemix BOMs and computeBomStockPlan reduces all 3 stages accurately", () => {
+  const rawMaterials = [
+    { id: "r_corn", name: "Yellow Corn", category: "Grains & Energy", currentStockKg: 2000, supplierName: "Macro Grain Supply" },
+    { id: "r_oil", name: "Coco Oil", category: "Liquids & Oils", currentStockKg: 200, supplierName: "Macro Grain Supply" },
+    { id: "r_vit", name: "Pure Vitamin A", category: "Premix & Additives", currentStockKg: 50, supplierName: "Micro • Fast Moving" }
+  ];
+  const premixBom = {
+    id: "bom_pre",
+    productName: "Swine Premix 1",
+    section: "SAN ROQUE",
+    batchBaseKg: 100,
+    yieldLossPct: 2,
+    notes: "[Premix BOM]",
+    lines: [
+      { materialId: "r_vit", materialName: "Pure Vitamin A", category: "Premix & Additives", inclusionPct: 20 },
+      { materialId: "r_corn", materialName: "Yellow Corn", category: "Grains & Energy", inclusionPct: 80 }
+    ]
+  };
+  const basemixBom = {
+    id: "bom_base",
+    productName: "Grower Basemix 1",
+    section: "SAN ROQUE",
+    batchBaseKg: 500,
+    yieldLossPct: 1,
+    notes: "[Basemix BOM]",
+    lines: [
+      { materialId: "r_corn", materialName: "Yellow Corn", category: "Grains & Energy", inclusionPct: 80 },
+      { materialId: "", materialName: "Swine Premix 1", category: "Premix & Additives", inclusionPct: 10 },
+      { materialId: "r_oil", materialName: "Coco Oil", category: "Liquids & Oils", inclusionPct: 10 }
+    ]
+  };
+  const fgBom = {
+    id: "bom_fg",
+    productName: "GROWER PELLET",
+    section: "SAN ROQUE",
+    batchBaseKg: 1000,
+    yieldLossPct: 1.5,
+    notes: "",
+    lines: [
+      { materialId: "r_corn", materialName: "Yellow Corn", category: "Grains & Energy", inclusionPct: 75 },
+      { materialId: "r_oil", materialName: "Coco Oil", category: "Liquids & Oils", inclusionPct: 5 },
+      { materialId: "", materialName: "Grower Basemix 1", category: "Premix & Additives", inclusionPct: 20 }
+    ]
+  };
+
+  // Saved Premix & Basemix BOMs appear automatically in unified picker before stock is added
+  const unified = buildUnifiedBomMaterialList({ rawMaterials, boms: [premixBom, basemixBom, fgBom] });
+  const preItem = unified.find((m) => m.name === "Swine Premix 1");
+  const baseItem = unified.find((m) => m.name === "Grower Basemix 1");
+  assert.ok(preItem);
+  assert.equal(preItem.ingredientKind, "PREMIX");
+  assert.equal(preItem.fromBomOutput, true);
+  assert.ok(baseItem);
+  assert.equal(baseItem.ingredientKind, "BASEMIX");
+  assert.equal(baseItem.fromBomOutput, true);
+
+  // Stage 1: Produce 100 kg Premix -> deducts 20 kg Vit A + 80 kg Corn, adds 98 kg Premix (2% yield loss)
+  const stage1 = computeBomStockPlan({ bom: premixBom, batchWeightKg: 100, rawMaterials });
+  assert.equal(stage1.bomType, "PREMIX");
+  assert.equal(stage1.hasMissingOrShort, false);
+  assert.equal(stage1.deductions.find((d) => d.materialId === "r_vit").afterKg, 30);
+  assert.equal(stage1.deductions.find((d) => d.materialId === "r_corn").afterKg, 1920);
+  assert.equal(stage1.output.shouldCreate, true);
+  assert.equal(stage1.output.netOutputKg, 98);
+  assert.equal(stage1.output.afterKg, 98);
+
+  // Stage 2: Produce 500 kg Basemix using Premix stock -> deducts Corn, Premix & Oil, adds 495 kg Basemix
+  const afterStage1Raw = [
+    { ...rawMaterials[0], currentStockKg: 1920 },
+    rawMaterials[1],
+    { ...rawMaterials[2], currentStockKg: 30 },
+    { id: "r_premix", name: "Swine Premix 1", category: "Premix & Additives", currentStockKg: 98, supplierName: "Premix Materials" }
+  ];
+  const stage2 = computeBomStockPlan({ bom: basemixBom, batchWeightKg: 500, rawMaterials: afterStage1Raw });
+  assert.equal(stage2.bomType, "BASEMIX");
+  assert.equal(stage2.hasMissingOrShort, false);
+  assert.equal(stage2.deductions.find((d) => d.materialName === "Swine Premix 1").afterKg, 48);
+  assert.equal(stage2.deductions.find((d) => d.materialId === "r_oil").afterKg, 150);
+  assert.equal(stage2.output.netOutputKg, 495);
+
+  // Stage 3: Produce 1000 kg Finished Goods -> deducts Corn (raw), Coco Oil (liquid), Grower Basemix 1 (basemix)
+  const afterStage2Raw = [
+    { ...afterStage1Raw[0], currentStockKg: 1520 },
+    { ...afterStage1Raw[1], currentStockKg: 150 },
+    afterStage1Raw[2],
+    { ...afterStage1Raw[3], currentStockKg: 48 },
+    { id: "r_base", name: "Grower Basemix 1", category: "Premix & Additives", currentStockKg: 495, supplierName: "Basemix Materials" }
+  ];
+  const matchedFg = findMatchingBomForProduct([premixBom, basemixBom, fgBom], "GROWER PELLET", "SAN ROQUE", "FINISHED_GOODS");
+  assert.equal(matchedFg?.id, "bom_fg");
+  const stage3 = computeBomStockPlan({ bom: matchedFg, batchWeightKg: 1000, rawMaterials: afterStage2Raw });
+  assert.equal(stage3.bomType, "FINISHED_GOODS");
+  assert.equal(stage3.hasMissingOrShort, false);
+  assert.equal(stage3.deductions.find((d) => d.kind === "RAW").afterKg, 770);
+  assert.equal(stage3.deductions.find((d) => d.kind === "LIQUID").afterKg, 100);
+  assert.equal(stage3.deductions.find((d) => d.kind === "BASEMIX").afterKg, 295);
+  assert.equal(stage3.output, null);
+
+  // Shortage detection
+  const tooBig = computeBomStockPlan({ bom: matchedFg, batchWeightKg: 5000, rawMaterials: afterStage2Raw });
+  assert.equal(tooBig.hasMissingOrShort, true);
+  assert.ok(tooBig.shortages.some((s) => s.materialName === "Grower Basemix 1" && s.shortageKg === 505));
+
+  // Snapshot feed_bom includes stage label, Liquid %, and Basemix %
+  const snap = buildMultiTabBranchSnapshotPayload({
+    branchKey: "SAN ROQUE",
+    selectedModules: ["feed_bom"],
+    state: {
+      skus: [],
+      orders: [],
+      dispatches: [],
+      batches: [],
+      schedules: [],
+      rawMaterials: afterStage2Raw,
+      boms: [basemixBom, fgBom],
+      reprocessItems: [],
+      customers: [],
+      breadcrumbs: [],
+      savedDailyLogs: [],
+      teamMembers: [],
+      workspaceInvites: [],
+      plantSections: ["SAN ROQUE"]
+    }
+  });
+  const bomTable = snap.tables[0];
+  assert.ok(bomTable.rows.some((r) => r.label.includes("[BASEMIX]") && r.label.includes("Liquid 10%")));
+  assert.ok(bomTable.rows.some((r) => r.label.includes("[FINISHED GOODS]") && r.label.includes("Basemix 20%")));
+});
+
 
 
 
