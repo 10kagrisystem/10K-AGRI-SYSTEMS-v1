@@ -3035,7 +3035,7 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
         <div class="form-row-2">
           <div class="form-field">
             <label>Batch Base Size (kg)</label>
-            <input name="batchBaseKg" type="number" step="10" min="1" value="${escapeAttr(b.batchBaseKg)}" required />
+            <input name="batchBaseKg" type="number" step="any" min="0.1" value="${escapeAttr(b.batchBaseKg)}" required />
           </div>
           <div class="form-field">
             <label>Yield Loss (%)</label>
@@ -3092,7 +3092,7 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
               </div>
               <div class="form-field">
                 <label for="bom-nm-pct">Inclusion in This BOM (%)</label>
-                <input id="bom-nm-pct" type="number" step="0.1" min="0.01" max="100" value="5" />
+                <input id="bom-nm-pct" type="number" step="any" min="0.01" max="100" value="5" />
               </div>
             </div>
             <div class="form-row-2">
@@ -3114,7 +3114,7 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
             <div id="bom-picker-chips" class="chip-row" style="margin:0;"></div>
             <div class="form-row-2">
               <input id="bom-picker-search" type="search" placeholder="Search raw, liquid, premix, basemix..." />
-              <input id="bom-picker-pct" type="number" step="0.1" min="0.01" max="100" placeholder="Optional % override (blank = default)" />
+              <input id="bom-picker-pct" type="number" step="any" min="0.01" max="100" placeholder="Optional % override (blank = default)" />
             </div>
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
               <span id="bom-picker-count" style="font-size:11px; color:var(--muted);"></span>
