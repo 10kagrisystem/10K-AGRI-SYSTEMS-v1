@@ -2918,6 +2918,7 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
           inclusionPct: 25
         }))
       };
+  let entryMode = "PCT"; // "PCT" | "KG"
   let draftLines = (
     b.lines && b.lines.length
       ? b.lines
@@ -2929,7 +2930,10 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
             inclusionPct: 50
           }
         ]
-  ).map((l) => ({ ...l }));
+  ).map((l) => ({
+    ...l,
+    amountKg: Number(((Math.max(0, Number(l.inclusionPct || 0)) / 100) * Math.max(1, Number(b.batchBaseKg || defaultBatchBase))).toFixed(2))
+  }));
 
   const getCurrentOutputName = (form) => {
     if (!form) return String(b.productName || "").trim();
@@ -3044,7 +3048,13 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
         </div>
         <div class="form-field">
           <div class="bom-toolbar">
-            <label style="margin:0;">Ingredient Lines (<span id="bom-total-pct">0</span>%)</label>
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <label style="margin:0;">Ingredient Lines (<span id="bom-total-pct">0</span>)</label>
+              <div class="bom-mode-toggle" role="group" aria-label="Ingredient input unit">
+                <button id="bom-mode-pct-btn" type="button" class="bom-mode-btn active" title="Enter inclusion percentage (%)">% Percent</button>
+                <button id="bom-mode-kg-btn" type="button" class="bom-mode-btn" title="Enter exact weight in kg per batch">kg Weight</button>
+              </div>
+            </div>
             <div class="bom-toolbar-actions">
               <button id="bom-pick-materials-btn" type="button" class="btn btn-sm">Pick Materials (${initialPool.length})</button>
               <button id="bom-new-mat-btn" type="button" class="btn btn-sm">+ New Raw</button>
@@ -3055,6 +3065,7 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
               <button id="bom-balance-btn" type="button" class="btn btn-sm hidden">Scale to 100%</button>
             </div>
           </div>
+          <div id="bom-mode-hint" style="font-size:11px; color:var(--muted); margin-top:4px;"></div>
 
           <div id="bom-new-mat-drawer" class="sku-csv-dropzone hidden" style="margin-top:8px; padding:10px 12px;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -3157,6 +3168,9 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
       const newBasemixBtn = root.querySelector("#bom-new-basemix-btn");
       const addAllBtn = root.querySelector("#bom-add-all-btn");
       const balanceBtn = root.querySelector("#bom-balance-btn");
+      const modePctBtn = root.querySelector("#bom-mode-pct-btn");
+      const modeKgBtn = root.querySelector("#bom-mode-kg-btn");
+      const modeHintEl = root.querySelector("#bom-mode-hint");
 
       const newMatDrawer = root.querySelector("#bom-new-mat-drawer");
       const nmNameInp = root.querySelector("#bom-nm-name");
@@ -3260,6 +3274,22 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
 
       const appendUnifiedMaterial = (mat, pctOverride = null) => {
         if (!mat) return;
+        const batchBaseKg = Math.max(1, Number(form.batchBaseKg.value || 1000));
+        if (entryMode === "KG") {
+          const kgVal =
+            pctOverride !== null && Number.isFinite(pctOverride) && pctOverride > 0
+              ? Number(pctOverride)
+              : Number((((Math.min(100, Math.max(0.1, Number(mat.defaultInclusionPct || 1)))) / 100) * batchBaseKg).toFixed(2));
+          draftLines.push({
+            materialId: mat.id || "",
+            materialName: mat.name,
+            category: mat.category || RAW_CATEGORIES[0],
+            inclusionPct: batchBaseKg > 0 ? Number(((kgVal / batchBaseKg) * 100).toFixed(4)) : 0,
+            amountKg: kgVal,
+            notes: mat.sector?.isBasemix ? "Basemix Materials" : mat.sector?.isPremix ? "Premix Materials" : mat.movementTag || ""
+          });
+          return;
+        }
         const pct = pctOverride !== null && Number.isFinite(pctOverride) && pctOverride > 0
           ? Math.min(100, Number(pctOverride))
           : Math.min(100, Math.max(0.1, Number(mat.defaultInclusionPct || 1)));
@@ -3268,6 +3298,7 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
           materialName: mat.name,
           category: mat.category || RAW_CATEGORIES[0],
           inclusionPct: pct,
+          amountKg: Number(((pct / 100) * batchBaseKg).toFixed(2)),
           notes: mat.sector?.isBasemix ? "Basemix Materials" : mat.sector?.isPremix ? "Premix Materials" : mat.movementTag || ""
         });
       };
@@ -3410,8 +3441,14 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
         const unifiedMaterials = getUnifiedMaterials(form);
         const unifiedByLower = new Map(unifiedMaterials.map((m) => [m.name.toLowerCase(), m]));
         const batchBaseKg = Math.max(1, Number(form.batchBaseKg.value || 1000));
-        const totalPct = draftLines.reduce((s, l) => s + Number(l.inclusionPct || 0), 0);
-        const totalBatchReqKg = (totalPct / 100) * batchBaseKg;
+        const totalKgEntered = draftLines.reduce((s, l) => s + Math.max(0, Number(l.amountKg || 0)), 0);
+        const totalPct =
+          entryMode === "KG"
+            ? totalKgEntered > 0
+              ? 100
+              : 0
+            : draftLines.reduce((s, l) => s + Number(l.inclusionPct || 0), 0);
+        const totalBatchReqKg = entryMode === "KG" ? totalKgEntered : (totalPct / 100) * batchBaseKg;
 
         const seenNames = new Set();
         let rawCount = 0;
@@ -3452,7 +3489,30 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
         const totalAllMaterialStockKg = totalInventoryStockKg + totalCatalogStockKg;
         const missingFromBomCount = unifiedMaterials.filter((m) => !seenNames.has(m.name.toLowerCase())).length;
 
-        totalLabel.textContent = totalPct.toFixed(2);
+        totalLabel.textContent = entryMode === "KG" ? `${formatKg(totalKgEntered)} kg` : `${totalPct.toFixed(2)}%`;
+        modePctBtn?.classList.toggle("active", entryMode === "PCT");
+        modeKgBtn?.classList.toggle("active", entryMode === "KG");
+        if (pickerPctInp) {
+          pickerPctInp.placeholder =
+            entryMode === "KG" ? "Optional kg override (blank = default)" : "Optional % override (blank = default)";
+        }
+        if (modeHintEl) {
+          if (entryMode === "KG") {
+            modeHintEl.innerHTML = `Entering exact weights in <strong>kg</strong> (no 100 limit). Saving sets Batch Base Size to <strong>${escapeAttr(formatKg(totalKgEntered))} kg</strong> and auto-calculates % per ingredient.`;
+          } else if (draftLines.some((l) => Number(l.inclusionPct || 0) > 100) || totalPct > 100.15) {
+            modeHintEl.innerHTML = `Tip: Entering weights in kg (e.g., 424.45 kg)? <button type="button" id="bom-convert-to-kg-btn" class="btn btn-sm" style="padding:1px 8px; font-size:11px; margin-left:4px;">Use these numbers as kg</button>`;
+            modeHintEl.querySelector("#bom-convert-to-kg-btn")?.addEventListener("click", () => {
+              draftLines.forEach((l) => {
+                l.amountKg = Math.max(0, Number(l.inclusionPct || 0));
+              });
+              entryMode = "KG";
+              renderLines();
+            });
+          } else {
+            modeHintEl.textContent = "Entering inclusion % (0–100%). Switch to kg Weight if entering actual kg per batch.";
+          }
+        }
+
         if (pickBtn) {
           pickBtn.textContent = `Pick Materials (${unifiedMaterials.length})`;
         }
@@ -3463,10 +3523,19 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
         }
         if (balanceBtn) {
           const diff = Math.abs(totalPct - 100);
-          balanceBtn.classList.toggle("hidden", !(draftLines.length > 0 && totalPct > 0 && diff > 0.15));
+          balanceBtn.classList.toggle("hidden", entryMode === "KG" || !(draftLines.length > 0 && totalPct > 0 && diff > 0.15));
         }
 
-        const pctTone = Math.abs(totalPct - 100) <= 0.15 ? "healthy" : totalPct > 100.15 ? "critical" : "warn";
+        const pctTone =
+          entryMode === "KG"
+            ? totalKgEntered > 0
+              ? "healthy"
+              : "warn"
+            : Math.abs(totalPct - 100) <= 0.15
+              ? "healthy"
+              : totalPct > 100.15
+                ? "critical"
+                : "warn";
         const countBits = [`Raw ${rawCount}`, `Micro ${microCount}`];
         if (liquidCount > 0) countBits.push(`Liquid ${liquidCount}`);
         if (premixCount > 0) countBits.push(`Premix ${premixCount}`);
@@ -3486,7 +3555,9 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
             <div class="bom-ind-cell">
               <span class="bom-ind-label">Batch Req. Amount</span>
               <strong>${escapeAttr(formatKg(totalBatchReqKg))} kg</strong>
-              <span class="bom-ind-sub"><span class="pill pill-${pctTone}" style="padding:1px 7px;">${totalPct.toFixed(1)}% formula</span></span>
+              <span class="bom-ind-sub"><span class="pill pill-${pctTone}" style="padding:1px 7px;">${
+                entryMode === "KG" ? "kg mode • auto 100%" : `${totalPct.toFixed(1)}% formula`
+              }</span></span>
             </div>
           </div>
         `;
@@ -3585,16 +3656,21 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
           activeMatSearchQuery = "";
         }
 
+        const totalKgEntered = draftLines.reduce((s, r) => s + Math.max(0, Number(r.amountKg || 0)), 0);
         linesBox.innerHTML = draftLines
           .map((l, idx) => {
             const pctVal = Math.max(0, Number(l.inclusionPct || 0));
-            const reqKg = (pctVal / 100) * batchBaseKg;
+            const kgVal = Math.max(0, Number(l.amountKg || 0));
+            const reqKg = entryMode === "KG" ? kgVal : (pctVal / 100) * batchBaseKg;
+            const sharePct = entryMode === "KG" ? (totalKgEntered > 0 ? (kgVal / totalKgEntered) * 100 : 0) : pctVal;
             const meta = unifiedByLower.get(String(l.materialName || "").trim().toLowerCase());
             const km = getIngredientKindMeta(meta?.ingredientKind || { name: l.materialName, category: l.category, supplierName: l.notes });
+            const rightText = entryMode === "KG" ? `${sharePct.toFixed(2)}% share` : `${formatKg(reqKg)} kg/run`;
             const stockTag = meta
-              ? `${meta.inInventory ? "On hand" : "Pending stock"} ${formatKg(meta.currentStockKg)} kg • ${formatKg(reqKg)} kg/run`
-              : `${formatKg(reqKg)} kg/run`;
+              ? `${meta.inInventory ? "On hand" : "Pending stock"} ${formatKg(meta.currentStockKg)} kg • ${rightText}`
+              : rightText;
             const isSearchOpen = activeMatSearchIdx === idx;
+            const inputVal = entryMode === "KG" ? l.amountKg : l.inclusionPct;
             return `
               <div class="bom-line-wrap ${km.rowClass}" data-bom-row="${idx}">
                 <div class="bom-line-row">
@@ -3613,7 +3689,10 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
                       </button>
                     </div>
                   </div>
-                  <input data-bom-pct="${idx}" type="number" step="0.01" min="0" max="100" value="${escapeAttr(l.inclusionPct)}" />
+                  <div class="bom-qty-wrap">
+                    <input data-bom-pct="${idx}" type="number" step="any" min="0" ${entryMode === "PCT" ? 'max="100"' : ""} value="${escapeAttr(inputVal)}" aria-label="${entryMode === "KG" ? "Weight in kg" : "Inclusion percent"}" />
+                    <span class="bom-qty-unit">${entryMode === "KG" ? "kg" : "%"}</span>
+                  </div>
                   <button type="button" class="btn btn-danger btn-sm" data-bom-del="${idx}" ${draftLines.length <= 1 ? "disabled" : ""}>×</button>
                 </div>
                 <div id="bom-mat-search-box-${idx}" class="sku-search-panel ${isSearchOpen ? "" : "hidden"}" data-bom-mat-search-box="${idx}">
@@ -3725,16 +3804,35 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
         linesBox.querySelectorAll("[data-bom-pct]").forEach((inp) => {
           inp.oninput = () => {
             const i = Number(inp.dataset.bomPct);
-            draftLines[i].inclusionPct = Number(inp.value || 0);
-            const metaEl = linesBox.querySelector(`[data-bom-meta="${i}"]`);
-            if (metaEl) {
+            const rawVal = Math.max(0, Number(inp.value || 0));
+            const liveMap = new Map(getUnifiedMaterials(form).map((m) => [m.name.toLowerCase(), m]));
+            if (entryMode === "KG") {
+              draftLines[i].amountKg = rawVal;
+              const sumKg = draftLines.reduce((s, r) => s + Math.max(0, Number(r.amountKg || 0)), 0);
+              draftLines.forEach((row, idx2) => {
+                const rowKg = Math.max(0, Number(row.amountKg || 0));
+                row.inclusionPct = sumKg > 0 ? Number(((rowKg / sumKg) * 100).toFixed(4)) : 0;
+                const el2 = linesBox.querySelector(`[data-bom-meta="${idx2}"]`);
+                if (el2) {
+                  const m2 = liveMap.get(String(row.materialName || "").trim().toLowerCase());
+                  const shareStr = `${(sumKg > 0 ? (rowKg / sumKg) * 100 : 0).toFixed(2)}% share`;
+                  el2.textContent = m2
+                    ? `${m2.inInventory ? "On hand" : "Pending stock"} ${formatKg(m2.currentStockKg)} kg • ${shareStr}`
+                    : shareStr;
+                }
+              });
+            } else {
+              draftLines[i].inclusionPct = rawVal;
               const bKg = Math.max(1, Number(form.batchBaseKg.value || 1000));
-              const reqKg = (Math.max(0, Number(draftLines[i].inclusionPct || 0)) / 100) * bKg;
-              const liveMap = new Map(getUnifiedMaterials(form).map((m) => [m.name.toLowerCase(), m]));
-              const meta = liveMap.get(String(draftLines[i].materialName || "").trim().toLowerCase());
-              metaEl.textContent = meta
-                ? `${meta.inInventory ? "On hand" : "Pending stock"} ${formatKg(meta.currentStockKg)} kg • ${formatKg(reqKg)} kg/run`
-                : `${formatKg(reqKg)} kg/run`;
+              draftLines[i].amountKg = Number(((rawVal / 100) * bKg).toFixed(2));
+              const metaEl = linesBox.querySelector(`[data-bom-meta="${i}"]`);
+              if (metaEl) {
+                const reqKg = (rawVal / 100) * bKg;
+                const meta = liveMap.get(String(draftLines[i].materialName || "").trim().toLowerCase());
+                metaEl.textContent = meta
+                  ? `${meta.inInventory ? "On hand" : "Pending stock"} ${formatKg(meta.currentStockKg)} kg • ${formatKg(reqKg)} kg/run`
+                  : `${formatKg(reqKg)} kg/run`;
+              }
             }
             updateTotal();
           };
@@ -3769,6 +3867,35 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
           syncBomTypeUi();
         };
       });
+
+      if (modePctBtn) {
+        modePctBtn.onclick = () => {
+          if (entryMode === "PCT") return;
+          const totalKg = draftLines.reduce((s, l) => s + Math.max(0, Number(l.amountKg || 0)), 0);
+          if (totalKg > 0) {
+            form.batchBaseKg.value = Number(Math.max(1, totalKg).toFixed(2));
+            draftLines.forEach((l) => {
+              l.inclusionPct = Number(((Math.max(0, Number(l.amountKg || 0)) / totalKg) * 100).toFixed(2));
+            });
+          }
+          entryMode = "PCT";
+          renderLines();
+        };
+      }
+      if (modeKgBtn) {
+        modeKgBtn.onclick = () => {
+          if (entryMode === "KG") return;
+          const bKg = Math.max(1, Number(form.batchBaseKg.value || 1000));
+          const anyOver100 = draftLines.some((l) => Number(l.inclusionPct || 0) > 100);
+          draftLines.forEach((l) => {
+            l.amountKg = anyOver100
+              ? Math.max(0, Number(l.inclusionPct || 0))
+              : Number(((Math.max(0, Number(l.inclusionPct || 0)) / 100) * bKg).toFixed(2));
+          });
+          entryMode = "KG";
+          renderLines();
+        };
+      }
 
       renderLines();
 
@@ -3926,12 +4053,14 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
           draftLines[existingDraftIdx].materialId = stagedObj.id || draftLines[existingDraftIdx].materialId;
           draftLines[existingDraftIdx].category = stagedObj.category || category;
           draftLines[existingDraftIdx].inclusionPct = inclusionPct;
+          draftLines[existingDraftIdx].amountKg = Number(((inclusionPct / 100) * Math.max(1, Number(form.batchBaseKg.value || 1000))).toFixed(2));
         } else {
           draftLines.push({
             materialId: stagedObj.id || "",
             materialName: stagedObj.name || name,
             category: stagedObj.category || category,
             inclusionPct,
+            amountKg: Number(((inclusionPct / 100) * Math.max(1, Number(form.batchBaseKg.value || 1000))).toFixed(2)),
             notes: stagedObj.supplierName || supplierName || ""
           });
         }
@@ -4014,11 +4143,25 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
         const missingInventoryToCreate = [];
         const seenMissing = new Set();
 
+        const totalKgEntered = draftLines.reduce((s, l) => s + Math.max(0, Number(l.amountKg || 0)), 0);
+        if (entryMode === "KG" && totalKgEntered <= 0) {
+          actions.showToast?.("Enter at least one ingredient weight above 0 kg.");
+          return;
+        }
+        const finalBatchBaseKg =
+          entryMode === "KG"
+            ? Number(Math.max(1, totalKgEntered).toFixed(2))
+            : Math.max(1, Number(form.batchBaseKg.value || 1000));
+
         const syncedLines = draftLines.map((l) => {
           const cleanName = String(l.materialName || "").trim();
           const key = cleanName.toLowerCase();
           const mat = invByLower.get(key);
           const meta = unifiedByLower.get(key);
+          const computedPct =
+            entryMode === "KG"
+              ? Number(((Math.max(0, Number(l.amountKg || 0)) / totalKgEntered) * 100).toFixed(4))
+              : Number(l.inclusionPct || 0);
           if (cleanName && !mat && !seenMissing.has(key)) {
             seenMissing.add(key);
             missingInventoryToCreate.push({
@@ -4026,7 +4169,7 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
               category: meta?.category || l.category || RAW_CATEGORIES[0],
               currentStockKg: meta?.fromBomOutput ? 0 : Number(meta?.currentStockKg || 0),
               reorderThresholdKg: Number(meta?.reorderThresholdKg || 100),
-              usageSharePct: Math.min(100, Math.max(0.1, Number(l.inclusionPct || meta?.defaultInclusionPct || 5))),
+              usageSharePct: Math.min(100, Math.max(0.1, Number(computedPct || meta?.defaultInclusionPct || 5))),
               leadTimeDays: Number(meta?.leadTimeDays || 4),
               safetyDays: Number(meta?.safetyDays || 2),
               supplierName: meta?.supplierName || l.notes || "Added via BOM",
@@ -4037,7 +4180,7 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
             materialId: mat?.id || meta?.id || l.materialId || "",
             materialName: mat?.name || cleanName || meta?.name || "",
             category: mat?.category || meta?.category || l.category || RAW_CATEGORIES[0],
-            inclusionPct: Number(l.inclusionPct || 0),
+            inclusionPct: computedPct,
             notes: l.notes || ""
           };
         });
@@ -4048,7 +4191,7 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
             bomType: selectedBomType,
             productName: targetProductName,
             section: form.section.value,
-            batchBaseKg: form.batchBaseKg.value,
+            batchBaseKg: finalBatchBaseKg,
             yieldLossPct: form.yieldLossPct.value,
             lines: syncedLines,
             notes: form.notes.value
