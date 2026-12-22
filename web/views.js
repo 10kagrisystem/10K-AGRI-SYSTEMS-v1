@@ -7,6 +7,7 @@ import {
   SNAPSHOT_TAB_OPTIONS,
   WORKSPACE_ROLE_OPTIONS,
   availableSummarySections,
+  buildBomProductionSummary,
   buildMultiTabBranchSnapshotPayload,
   buildPlantReport,
   buildWorkspaceInviteCode,
@@ -15,6 +16,7 @@ import {
   computeKpis,
   computeRawMaterialForecasts,
   effectiveDispatchWeightKg,
+  extractBomProductionMeta,
   extractPlantFromWorkspaceName,
   formatBags,
   formatKg,
@@ -26,6 +28,7 @@ import {
   inferBomType,
   inferMaterialSector,
   inferMovementTag,
+  isMaterialFromProduction,
   missingCatalogEntities,
   normalizePlantSectionTarget,
   normalizeSnapshotBranchKey,
@@ -37,7 +40,7 @@ import {
   summarizeSelectedOrders,
   summarizeSelectedSkus,
   todayIsoDate
-} from "./operations.js?v=20261221a";
+} from "./operations.js?v=20261221d";
 
 function buildProductSectionMap(skus = []) {
   const map = new Map();
@@ -104,6 +107,7 @@ export function statusPill(status) {
     s === "Order Now" ||
     s === "Damaged" ||
     s === "Cancelled" ||
+    s === "No stocks available" ||
     s === "Error"
   ) {
     return `<span class="pill pill-critical">${escapeHtml(s)}</span>`;
@@ -1274,13 +1278,15 @@ export function renderMaterialsTab(state, activeRole) {
                 ? filtered
                     .map((f) => {
                       const kindMeta = getIngredientKindMeta(f.material);
+                      const fromProd = isMaterialFromProduction(f.material);
                       return `<tr>
                         <td>
                           <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                             <span class="pill ${kindMeta.pillClass}" style="padding:1px 7px; font-size:10px;">${escapeHtml(kindMeta.shortLabel)}</span>
                             <strong>${escapeHtml(f.material.name)}</strong>
+                            ${fromProd ? `<span class="pill pill-prod" style="padding:1px 7px; font-size:10px;">From Production</span>` : ""}
                           </div>
-                          <div style="font-size:11px;color:var(--muted); margin-top:2px;">${escapeHtml(f.sector.shortLabel)} • ${escapeHtml(f.movementTag)} • ${escapeHtml(f.material.category || "")} • Min ${formatNum(f.material.reorderThresholdKg, 0)} kg</div>
+                          <div style="font-size:11px;color:var(--muted); margin-top:2px;">${escapeHtml(f.sector.shortLabel)} • ${escapeHtml(f.movementTag)} • ${escapeHtml(f.material.category || "")} • Min ${formatNum(f.material.reorderThresholdKg, 0)} kg${f.material.lastRestockedDate ? ` • Updated ${escapeHtml(f.material.lastRestockedDate)}` : ""}</div>
                         </td>
                         <td><strong>${formatNum(f.material.currentStockKg, 1)} kg</strong></td>
                         <td>${formatNum(f.simulatedAvgDailyKg, 1)} kg/d</td>
@@ -1337,6 +1343,14 @@ export function renderBomTab(state, activeRole) {
   const premixBomCount = allBomsInPlant.filter((b) => inferBomType(b) === "PREMIX").length;
   const basemixBomCount = allBomsInPlant.filter((b) => inferBomType(b) === "BASEMIX").length;
   const fgBomCount = allBomsInPlant.filter((b) => inferBomType(b) === "FINISHED_GOODS").length;
+  const prodSummary = buildBomProductionSummary({
+    boms: allBomsInPlant,
+    rawMaterials: state.rawMaterials || [],
+    breadcrumbs: state.breadcrumbs || [],
+    batches: state.batches || [],
+    sectionFilter: secFilter
+  });
+  const prodByBomId = new Map(prodSummary.bomRows.map((r) => [r.bomId, r]));
 
   const stageOrder = (bom) => getBomTypeMeta(bom).stageNumber;
   const filteredBoms = allBomsInPlant
@@ -1452,6 +1466,7 @@ export function renderBomTab(state, activeRole) {
                  <button id="bom-add-btn" type="button" class="btn btn-primary btn-sm">+ Finished Goods BOM</button>`
               : ""
           }
+          <button id="bom-open-prod-report-btn" type="button" class="btn btn-sm">Production Summary (${prodSummary.totalRuns})</button>
           <button type="button" class="btn btn-sm" data-goto-tab="materials">Materials (${(state.rawMaterials || []).length})</button>
           <button id="export-csv-btn" type="button" class="btn btn-sm">Export CSV</button>
         </div>
@@ -1550,6 +1565,8 @@ export function renderBomTab(state, activeRole) {
                     bomType === "PREMIX" || bomType === "BASEMIX"
                       ? matByName.get(String(bom.productName || "").trim().toLowerCase())
                       : null;
+                  const outFromProd = outMat ? isMaterialFromProduction(outMat) : false;
+                  const prodInfo = prodByBomId.get(bom.id) || extractBomProductionMeta(bom);
                   const mixParts = [`Raw ${formatNum(macroPct, 1)}%`, `Micro ${formatNum(microPct, 1)}%`];
                   if (liquidPct > 0) mixParts.push(`Liquid ${formatNum(liquidPct, 1)}%`);
                   if (premixPct > 0) mixParts.push(`Premix ${formatNum(premixPct, 1)}%`);
@@ -1569,6 +1586,7 @@ export function renderBomTab(state, activeRole) {
                           <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:2px;">
                             <span class="pill ${bomMeta.pillClass}" style="padding:2px 8px; font-size:10px;">Stage ${bomMeta.stageNumber} • ${escapeHtml(bomMeta.label)}</span>
                             <strong>${escapeHtml(bom.productName)}</strong>
+                            ${outFromProd ? `<span class="pill pill-prod" style="padding:1px 7px; font-size:9.5px;">From Production</span>` : ""}
                           </div>
                           <div style="font-size:12px;color:var(--muted)">
                             ${escapeHtml(bom.section)} • Batch ${formatNum(effectiveBatchKg, 0)} kg${scaleOverrideKg ? ` (base ${formatNum(bom.batchBaseKg, 0)} kg)` : ""} • Total ${formatNum(totalPct, 1)}%
@@ -1578,11 +1596,20 @@ export function renderBomTab(state, activeRole) {
                           </div>
                           ${
                             bomType === "PREMIX" || bomType === "BASEMIX"
-                              ? `<div style="font-size:11px; margin-top:2px;">Current ${escapeHtml(bomMeta.shortLabel)} Stock: <strong>${outMat ? `${formatNum(outMat.currentStockKg, 1)} kg` : "0 kg (will auto-create)"}</strong></div>`
+                              ? `<div style="font-size:11px; margin-top:2px;">Current ${escapeHtml(bomMeta.shortLabel)} Stock: <strong>${outMat ? `${formatNum(outMat.currentStockKg, 1)} kg` : "0 kg (auto-creates on produce)"}</strong></div>`
                               : ""
                           }
                         </div>
-                        ${statusPill(readyBatches >= 3 ? "Healthy" : readyBatches >= 1 ? "Low Watch" : "Critical")}
+                        ${statusPill(readyBatches >= 3 ? "Healthy" : readyBatches >= 1 ? "Low Watch" : "No stocks available")}
+                      </div>
+                      <div class="bom-prev-prod ${prodInfo.runs > 0 ? "is-produced" : ""}">
+                        ${
+                          prodInfo.runs > 0
+                            ? `<span><strong>Previous Production:</strong> ${formatNum(prodInfo.totalKg, 1)} kg total (${prodInfo.runs} run${prodInfo.runs === 1 ? "" : "s"}) • Last: <strong>${formatNum(prodInfo.lastKg, 1)} kg</strong></span>
+                               <span class="pill pill-healthy" style="padding:1px 7px; font-size:10px;">Last: ${escapeHtml(prodInfo.lastDate || "—")}</span>`
+                            : `<span style="color:var(--muted);"><strong>Previous Production:</strong> Not produced yet</span>
+                               <span class="pill pill-neutral" style="padding:1px 7px; font-size:10px;">Last: —</span>`
+                        }
                       </div>
                       <div style="font-size:12px; color:var(--muted);">Max millable batches from current stock: <strong>${readyBatches}</strong></div>
                       <div class="table-wrap" style="max-height:310px; overflow-y:auto;">
@@ -2111,6 +2138,84 @@ export function renderReportsTab(state, summaries, activeRole) {
     ${scheduleDetailsBlock}
     ${dispatchesDetailsBlock}
     ${recoveryDetailsBlock}
+
+    ${(() => {
+      const bomSummary = buildBomProductionSummary({
+        boms: state.boms || [],
+        rawMaterials: state.rawMaterials || [],
+        breadcrumbs: state.breadcrumbs || [],
+        batches: state.batches || [],
+        sectionFilter: state.reportSectionFilter || "ALL",
+        startDate: state.reportStartDate || "",
+        endDate: state.reportEndDate || ""
+      });
+      return `
+        <div class="card" style="display:grid; gap:12px;">
+          <div class="section-head" style="margin-bottom:0;">
+            <div>
+              <h3>Feed BOM Production Summary (All Stages)</h3>
+              <div style="font-size:12px; color:var(--muted);">Premix → Basemix → Finished Goods • Plant: ${escapeHtml(bomSummary.sectionFilter)} • Period runs: ${bomSummary.recentRuns.length}</div>
+            </div>
+            <div class="action-cell no-print">
+              <button id="report-bom-copy-btn" type="button" class="btn btn-sm">Copy BOM Summary</button>
+              <button id="report-bom-export-csv-btn" type="button" class="btn btn-sm">Export BOM CSV</button>
+            </div>
+          </div>
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <div class="kpi-label">Stage 1 • Premix BOM</div>
+              <div class="kpi-value">${formatNum(bomSummary.byStage.PREMIX.totalOutputKg, 1)} kg</div>
+              <div class="kpi-sub">${bomSummary.byStage.PREMIX.totalRuns} run(s) • Stock ${formatNum(bomSummary.byStage.PREMIX.currentStockKg, 1)} kg</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Stage 2 • Basemix BOM</div>
+              <div class="kpi-value">${formatNum(bomSummary.byStage.BASEMIX.totalOutputKg, 1)} kg</div>
+              <div class="kpi-sub">${bomSummary.byStage.BASEMIX.totalRuns} run(s) • Stock ${formatNum(bomSummary.byStage.BASEMIX.currentStockKg, 1)} kg</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Stage 3 • Finished Goods BOM</div>
+              <div class="kpi-value">${formatNum(bomSummary.byStage.FINISHED_GOODS.totalOutputKg, 1)} kg</div>
+              <div class="kpi-sub">${bomSummary.byStage.FINISHED_GOODS.totalRuns} run(s) • ${bomSummary.byStage.FINISHED_GOODS.bomCount} formulas</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">All BOM Production</div>
+              <div class="kpi-value">${formatNum(bomSummary.totalProducedKg, 1)} kg</div>
+              <div class="kpi-sub">${bomSummary.producedBomCount} / ${bomSummary.totalBoms} formulas produced</div>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Stage &amp; Formula</th><th>Plant</th><th>Runs</th><th>Total Produced</th><th>Last Batch</th><th>Last Date</th><th>Mix Stock</th></tr></thead>
+              <tbody>
+                ${
+                  bomSummary.bomRows.length
+                    ? bomSummary.bomRows
+                        .map(
+                          (r) => `<tr>
+                            <td>
+                              <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+                                <span class="pill ${r.pillClass}" style="padding:1px 6px; font-size:9.5px;">${escapeHtml(r.stageShort)}</span>
+                                <strong>${escapeHtml(r.productName)}</strong>
+                                ${r.fromProduction ? `<span class="pill pill-prod" style="padding:1px 6px; font-size:9.5px;">From Production</span>` : ""}
+                              </div>
+                            </td>
+                            <td>${escapeHtml(r.section)}</td>
+                            <td><strong>${r.runs}</strong></td>
+                            <td><strong>${formatNum(r.totalKg, 1)} kg</strong></td>
+                            <td>${r.runs > 0 ? `${formatNum(r.lastKg, 1)} kg` : "—"}</td>
+                            <td>${r.lastDate ? escapeHtml(r.lastDate) : '<span style="color:var(--muted);">Not yet</span>'}</td>
+                            <td>${r.inInventory ? `${formatNum(r.currentStockKg, 1)} kg` : "—"}</td>
+                          </tr>`
+                        )
+                        .join("")
+                    : `<tr><td colspan="7" class="empty-state">No Feed BOM formulas found for this plant filter.</td></tr>`
+                }
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    })()}
 
     <div class="card no-print" style="display:grid; gap:10px;">
       <div class="section-head" style="margin-bottom:0;">

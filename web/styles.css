@@ -1203,6 +1203,53 @@ th {
   color: #fff;
 }
 
+.pill-prod {
+  background: #e0f2fe;
+  color: #0369a1;
+  border: 1px solid #7dd3fc;
+}
+
+.bom-prev-prod {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+}
+
+.bom-prev-prod.is-produced {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+}
+
+.bom-quick-mix-bar {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #f5f3ff 0%, #fffbeb 100%);
+  border: 1px solid #ddd6fe;
+  margin-top: 6px;
+}
+
+.bom-quick-mix-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 6px;
+  align-items: center;
+}
+
+@media (max-width: 640px) {
+  .bom-quick-mix-row {
+    grid-template-columns: 1fr;
+  }
+}
+
 .bom-line-select-col {
   min-width: 0;
 }

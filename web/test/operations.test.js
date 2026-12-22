@@ -30,7 +30,14 @@ import {
   buildAiPlantContextSnapshot,
   buildBatchCreatePayload,
   buildBomCreatePayload,
+  buildBomProductionCsvRows,
+  buildBomProductionSummary,
+  buildBomProductionSummaryText,
   buildBreadcrumbPayload,
+  extractBomProductionMeta,
+  formatBomNotesWithProduction,
+  isMaterialFromProduction,
+  markSupplierAsFromProduction,
   buildCsvReport,
   buildCustomerCreatePayload,
   buildDailyLogCreatePayload,
@@ -2316,6 +2323,111 @@ test("buildUnifiedBomMaterialList includes saved Premix & Basemix BOMs and compu
   const bomTable = snap.tables[0];
   assert.ok(bomTable.rows.some((r) => r.label.includes("[BASEMIX]") && r.label.includes("Liquid 10%")));
   assert.ok(bomTable.rows.some((r) => r.label.includes("[FINISHED GOODS]") && r.label.includes("Basemix 20%")));
+});
+
+test("From Production flag, BOM production history tag, shortage blocking, and Feed BOM production summary report", () => {
+  // Supplier flag preserves sector prefix and stays identifiable
+  const flaggedBase = markSupplierAsFromProduction("Basemix Materials", "BASEMIX");
+  assert.equal(flaggedBase, "Basemix Materials • From Production");
+  assert.equal(markSupplierAsFromProduction(flaggedBase, "BASEMIX"), "Basemix Materials • From Production");
+  assert.equal(isMaterialFromProduction({ supplierName: flaggedBase }), true);
+  assert.equal(isMaterialFromProduction({ supplierName: "Macro Grain Supply" }), false);
+
+  // Persistent BOM production metadata round-trip and clean stripping from user notes
+  const encodedNotes = formatBomNotesWithProduction("BASEMIX", "High-energy sow mix", {
+    runs: 3,
+    totalKg: 1475.5,
+    lastKg: 492.5,
+    lastDate: "2026-12-21"
+  });
+  assert.match(encodedNotes, /^\[Basemix BOM\]/);
+  assert.match(encodedNotes, /\[Prod: 3 \| Total: 1475\.50 kg \| Last: 492\.50 kg @ 2026-12-21\]/);
+  assert.equal(stripBomTypeTag(encodedNotes), "High-energy sow mix");
+  assert.deepEqual(extractBomProductionMeta(encodedNotes), {
+    runs: 3,
+    totalKg: 1475.5,
+    lastKg: 492.5,
+    lastDate: "2026-12-21"
+  });
+
+  // buildBomCreatePayload preserves prodMeta when editing formula
+  const updatedBomPayload = buildBomCreatePayload(
+    "u1",
+    {
+      bomType: "BASEMIX",
+      productName: "MB Broodsow Mash",
+      section: "SAN ROQUE",
+      batchBaseKg: 500,
+      yieldLossPct: 1.5,
+      lines: [{ materialName: "Corn", category: "Grains & Energy", inclusionPct: 100 }],
+      notes: "Updated note",
+      prodMeta: { runs: 3, totalKg: 1475.5, lastKg: 492.5, lastDate: "2026-12-21" }
+    },
+    "ts"
+  );
+  assert.deepEqual(extractBomProductionMeta(updatedBomPayload.notes), {
+    runs: 3,
+    totalKg: 1475.5,
+    lastKg: 492.5,
+    lastDate: "2026-12-21"
+  });
+
+  // Shortage blocking flags canProduce = false and "No stocks available"
+  const rawList = [
+    { id: "r1", name: "Corn", category: "Grains & Energy", currentStockKg: 100, supplierName: "Macro Grain Supply" },
+    { id: "r2", name: "MB Broodsow Mash", category: "Premix & Additives", currentStockKg: 492.5, supplierName: flaggedBase }
+  ];
+  const shortPlan = computeBomStockPlan({
+    bom: {
+      id: "b_short",
+      productName: "Sow Feed",
+      section: "SAN ROQUE",
+      batchBaseKg: 500,
+      lines: [{ materialId: "r1", materialName: "Corn", category: "Grains & Energy", inclusionPct: 100 }]
+    },
+    batchWeightKg: 500,
+    rawMaterials: rawList
+  });
+  assert.equal(shortPlan.hasMissingOrShort, true);
+  assert.equal(shortPlan.canProduce, false);
+  assert.equal(shortPlan.outOfStockStatus, "No stocks available");
+
+  // Summary report aggregates BOMs, breadcrumbs, batches, and outputs CSV + text
+  const summary = buildBomProductionSummary({
+    boms: [
+      { id: "bm1", productName: "MB Broodsow Mash", section: "SAN ROQUE", batchBaseKg: 500, lines: [{ materialName: "Corn", inclusionPct: 100 }], notes: encodedNotes },
+      { id: "fg1", productName: "Sow Feed", section: "SAN ROQUE", batchBaseKg: 1000, lines: [{ materialName: "Corn", inclusionPct: 100 }], notes: "" }
+    ],
+    rawMaterials: rawList,
+    breadcrumbs: [
+      {
+        id: "bc1",
+        action: "Produced Basemix BOM",
+        entityRef: "bm1",
+        details: "MB Broodsow Mash | Output: 492.50 kg | Batch: 500.00 kg | Deducted: 500.00 kg | Date: 2026-12-21",
+        dateStr: "2026-12-21",
+        timestampMillis: 100
+      }
+    ],
+    batches: [
+      { id: "bat1", productName: "Sow Feed", section: "SAN ROQUE", date: "2026-12-20", expectedWeightKg: 1000, actualRecoveredKg: 985 }
+    ],
+    sectionFilter: "SAN ROQUE"
+  });
+  assert.equal(summary.totalBoms, 2);
+  assert.equal(summary.byStage.BASEMIX.totalRuns, 3);
+  assert.equal(summary.byStage.BASEMIX.totalOutputKg, 1475.5);
+  assert.equal(summary.byStage.BASEMIX.currentStockKg, 492.5);
+  assert.equal(summary.bomRows[0].fromProduction, true);
+  assert.equal(summary.bomRows[0].lastDate, "2026-12-21");
+  assert.equal(summary.recentRuns.length, 2);
+  const text = buildBomProductionSummaryText(summary);
+  assert.match(text, /FEED BOM PRODUCTION SUMMARY/);
+  assert.match(text, /MB Broodsow Mash/);
+  assert.match(text, /From Production/);
+  const csvRows = buildBomProductionCsvRows(summary);
+  assert.equal(csvRows.length, 3); // header + 2 BOM rows
+  assert.equal(csvRows[1][10], "From Production");
 });
 
 

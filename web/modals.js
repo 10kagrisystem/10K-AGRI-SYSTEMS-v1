@@ -9,6 +9,9 @@ import {
   RETURN_REASONS,
   SCHEDULE_PRIORITIES,
   SELECTIVE_RESET_COLLECTION_OPTIONS,
+  buildBomProductionCsvRows,
+  buildBomProductionSummary,
+  buildBomProductionSummaryText,
   buildGmailWebComposeUrl,
   buildGroupedScheduleSeedsFromOrders,
   buildMailtoUrl,
@@ -35,19 +38,20 @@ import {
   inferBomType,
   inferMaterialSector,
   inferMovementTag,
+  isMaterialFromProduction,
   parseBulkSkuCsv,
   resolveWorkspacePlants,
   sanitizePlantName,
   stripBomTypeTag,
   todayIsoDate,
   validateSelectiveResetInput
-} from "./operations.js?v=20261221a";
+} from "./operations.js?v=20261221d";
 import {
   canvasToBlob,
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261221a";
+} from "./snapshot.js?v=20261221d";
 
 function getPlantOptions(state, currentValue = "") {
   const base = resolveWorkspacePlants(state || {});
@@ -3137,6 +3141,28 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
             <div id="bom-picker-list" class="bom-picker-list"></div>
           </div>
 
+          <div id="bom-quick-mix-bar" class="bom-quick-mix-bar">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+              <strong style="font-size:12px;">Quick Apply Premix / Basemix</strong>
+              <span id="bom-quick-mix-count" style="font-size:11px; color:var(--muted);"></span>
+            </div>
+            <div class="bom-quick-mix-row">
+              <select id="bom-quick-mix-select" aria-label="Select Premix or Basemix to apply">
+                <option value="">Select a Premix or Basemix...</option>
+              </select>
+              <button id="bom-quick-mix-search-btn" type="button" class="btn btn-sm">🔍 Search</button>
+              <button id="bom-quick-mix-apply-btn" type="button" class="btn btn-primary btn-sm">+ Apply</button>
+            </div>
+            <div id="bom-quick-mix-search-box" class="sku-search-panel hidden" style="margin-top:0;">
+              <div class="chip-row" id="bom-quick-mix-chips" style="margin:0;"></div>
+              <div class="sku-search-input-row">
+                <input id="bom-quick-mix-search-input" type="search" class="sku-search-input" placeholder="Search Premix or Basemix name, stock, or From Production..." autocomplete="off" />
+                <button id="bom-quick-mix-search-hide" type="button" class="btn btn-sm">Hide</button>
+              </div>
+              <div id="bom-quick-mix-search-results" class="sku-search-results"></div>
+            </div>
+          </div>
+
           <div id="bom-total-indicator" class="bom-summary-indicator"></div>
           <div id="bom-lines-box" style="display:grid; gap:8px; margin-top:6px; max-height:340px; overflow-y:auto; padding-right:2px;"></div>
         </div>
@@ -3171,6 +3197,18 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
       const modePctBtn = root.querySelector("#bom-mode-pct-btn");
       const modeKgBtn = root.querySelector("#bom-mode-kg-btn");
       const modeHintEl = root.querySelector("#bom-mode-hint");
+
+      const quickMixSelect = root.querySelector("#bom-quick-mix-select");
+      const quickMixCountEl = root.querySelector("#bom-quick-mix-count");
+      const quickMixSearchBtn = root.querySelector("#bom-quick-mix-search-btn");
+      const quickMixApplyBtn = root.querySelector("#bom-quick-mix-apply-btn");
+      const quickMixSearchBox = root.querySelector("#bom-quick-mix-search-box");
+      const quickMixChipsEl = root.querySelector("#bom-quick-mix-chips");
+      const quickMixSearchInp = root.querySelector("#bom-quick-mix-search-input");
+      const quickMixSearchHide = root.querySelector("#bom-quick-mix-search-hide");
+      const quickMixResultsEl = root.querySelector("#bom-quick-mix-search-results");
+      let quickMixFilter = "all"; // all | premix | basemix | from_prod
+      let quickMixQuery = "";
 
       const newMatDrawer = root.querySelector("#bom-new-mat-drawer");
       const nmNameInp = root.querySelector("#bom-nm-name");
@@ -3435,6 +3473,118 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
             renderLines();
           };
         });
+      };
+
+      const renderQuickMixBar = () => {
+        if (!quickMixSelect) return;
+        const unifiedMaterials = getUnifiedMaterials(form);
+        const mixes = unifiedMaterials.filter((m) => m.sector?.isPremix || m.sector?.isBasemix);
+        const usedLower = new Set(draftLines.map((l) => String(l.materialName || "").trim().toLowerCase()));
+        const prevVal = quickMixSelect.value;
+
+        const premixCnt = mixes.filter((m) => m.sector?.isPremix).length;
+        const basemixCnt = mixes.filter((m) => m.sector?.isBasemix).length;
+        const prodCnt = mixes.filter((m) => m.fromProduction || isMaterialFromProduction(m)).length;
+        if (quickMixCountEl) {
+          quickMixCountEl.textContent = `${premixCnt} Premix • ${basemixCnt} Basemix${prodCnt > 0 ? ` • ${prodCnt} From Production` : ""}`;
+        }
+
+        quickMixSelect.innerHTML =
+          `<option value="">${mixes.length ? "Select Premix or Basemix to apply..." : "No Premix/Basemix yet (create one first)"}</option>` +
+          mixes
+            .map((m) => {
+              const tag = m.sector?.isBasemix ? "BASEMIX" : "PREMIX";
+              const prodFlag = m.fromProduction || isMaterialFromProduction(m) ? " • ★ From Prod" : "";
+              const inBom = usedLower.has(m.name.toLowerCase()) ? " (In BOM)" : "";
+              return `<option value="${escapeAttr(m.name)}">[${tag}] ${escapeAttr(m.name)} — ${formatKg(m.currentStockKg)} kg${prodFlag}${inBom}</option>`;
+            })
+            .join("");
+        if (prevVal && mixes.some((m) => m.name === prevVal)) {
+          quickMixSelect.value = prevVal;
+        }
+        if (quickMixApplyBtn) {
+          quickMixApplyBtn.disabled = !mixes.length;
+        }
+
+        if (quickMixSearchBox && !quickMixSearchBox.classList.contains("hidden")) {
+          if (quickMixChipsEl) {
+            quickMixChipsEl.innerHTML = [
+              ["all", `All (${mixes.length})`],
+              ["premix", `Premix (${premixCnt})`],
+              ["basemix", `Basemix (${basemixCnt})`],
+              ["from_prod", `From Production (${prodCnt})`]
+            ]
+              .map(
+                ([id, label]) =>
+                  `<button type="button" class="chip ${quickMixFilter === id ? "active" : ""}" data-qmix-filter="${id}">${escapeAttr(label)}</button>`
+              )
+              .join("");
+            quickMixChipsEl.querySelectorAll("[data-qmix-filter]").forEach((btn) => {
+              btn.onclick = () => {
+                quickMixFilter = btn.dataset.qmixFilter || "all";
+                renderQuickMixBar();
+              };
+            });
+          }
+
+          const ql = quickMixQuery.trim().toLowerCase();
+          const filtered = mixes.filter((m) => {
+            const isProd = m.fromProduction || isMaterialFromProduction(m);
+            if (quickMixFilter === "premix" && !m.sector?.isPremix) return false;
+            if (quickMixFilter === "basemix" && !m.sector?.isBasemix) return false;
+            if (quickMixFilter === "from_prod" && !isProd) return false;
+            if (!ql) return true;
+            return (
+              m.name.toLowerCase().includes(ql) ||
+              m.movementTag.toLowerCase().includes(ql) ||
+              String(m.supplierName || "").toLowerCase().includes(ql) ||
+              (isProd && "from production".includes(ql))
+            );
+          });
+
+          if (quickMixResultsEl) {
+            quickMixResultsEl.innerHTML = filtered.length
+              ? filtered
+                  .map((m) => {
+                    const km = getIngredientKindMeta(m.ingredientKind || m);
+                    const isProd = m.fromProduction || isMaterialFromProduction(m);
+                    const inBom = usedLower.has(m.name.toLowerCase());
+                    return `
+                      <div class="bom-picker-item ${inBom ? "is-added" : ""}" style="padding:6px 8px;">
+                        <div style="display:grid; gap:2px; min-width:0;">
+                          <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+                            <span class="pill ${km.pillClass}" style="padding:1px 6px; font-size:9.5px;">${escapeAttr(km.shortLabel)}</span>
+                            ${isProd ? `<span class="pill pill-prod" style="padding:1px 6px; font-size:9.5px;">From Production</span>` : ""}
+                            <strong style="font-size:12px;">${escapeAttr(m.name)}</strong>
+                          </div>
+                          <span style="font-size:11px; color:var(--muted);">On hand: ${formatKg(m.currentStockKg)} kg${m.fromBomOutput ? " • Saved BOM output" : ""}</span>
+                        </div>
+                        ${
+                          inBom
+                            ? `<span class="pill pill-neutral">In BOM</span>`
+                            : `<button type="button" class="btn btn-primary btn-sm" data-qmix-apply="${escapeAttr(m.name)}">+ Apply</button>`
+                        }
+                      </div>
+                    `;
+                  })
+                  .join("")
+              : `<div class="sku-search-empty">No Premix or Basemix matches "${escapeAttr(quickMixQuery)}".</div>`;
+
+            quickMixResultsEl.querySelectorAll("[data-qmix-apply]").forEach((btn) => {
+              btn.onclick = () => {
+                const nm = btn.dataset.qmixApply;
+                const mat = getUnifiedMaterials(form).find((m) => m.name === nm);
+                if (!mat) return;
+                const used = new Set(draftLines.map((l) => String(l.materialName || "").trim().toLowerCase()));
+                if (!used.has(mat.name.toLowerCase())) {
+                  appendUnifiedMaterial(mat);
+                  actions.showToast?.(`Applied ${mat.name} to BOM.`);
+                  renderLines();
+                }
+              };
+            });
+          }
+        }
       };
 
       const updateTotal = () => {
@@ -3857,9 +4007,48 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
         if (activeMatSearchIdx !== null) {
           updateRowSearchPanel(activeMatSearchIdx, false);
         }
+        renderQuickMixBar();
         updateTotal();
         renderPicker();
       };
+
+      if (quickMixSearchBtn) {
+        quickMixSearchBtn.onclick = () => {
+          quickMixSearchBox?.classList.toggle("hidden");
+          if (quickMixSearchBox && !quickMixSearchBox.classList.contains("hidden")) {
+            renderQuickMixBar();
+            quickMixSearchInp?.focus();
+          }
+        };
+      }
+      if (quickMixSearchHide) {
+        quickMixSearchHide.onclick = () => quickMixSearchBox?.classList.add("hidden");
+      }
+      if (quickMixSearchInp) {
+        quickMixSearchInp.oninput = () => {
+          quickMixQuery = quickMixSearchInp.value || "";
+          renderQuickMixBar();
+        };
+      }
+      if (quickMixApplyBtn) {
+        quickMixApplyBtn.onclick = () => {
+          const picked = String(quickMixSelect?.value || "").trim();
+          if (!picked) {
+            actions.showToast?.("Select a Premix or Basemix from the dropdown first.");
+            return;
+          }
+          const mat = getUnifiedMaterials(form).find((m) => m.name === picked);
+          if (!mat) return;
+          const used = new Set(draftLines.map((l) => String(l.materialName || "").trim().toLowerCase()));
+          if (used.has(mat.name.toLowerCase())) {
+            actions.showToast?.(`${mat.name} is already in this BOM.`);
+            return;
+          }
+          appendUnifiedMaterial(mat);
+          actions.showToast?.(`Applied ${mat.name} to BOM.`);
+          renderLines();
+        };
+      }
 
       root.querySelectorAll("[data-bom-type-opt]").forEach((btn) => {
         btn.onclick = () => {
@@ -4255,7 +4444,7 @@ export function openProduceBomBatchModal(state, bom, actions) {
           isIntermediate
             ? `<label style="display:flex; align-items:center; gap:8px; font-size:13px; font-weight:600;">
                 <input type="checkbox" name="addOutputToStock" checked />
-                Add produced net output to ${escapeAttr(bomMeta.shortLabel)} Materials stock (auto-creates if missing)
+                Add produced net output to ${escapeAttr(bomMeta.shortLabel)} Materials stock (flagged as <strong>From Production</strong>)
               </label>`
             : `<label style="display:flex; align-items:center; gap:8px; font-size:13px; font-weight:600;">
                 <input type="checkbox" name="logFinishedBatch" checked />
@@ -4263,7 +4452,7 @@ export function openProduceBomBatchModal(state, bom, actions) {
               </label>`
         }
         <div id="produce-bom-plan-box" class="card" style="padding:10px; display:grid; gap:8px;"></div>
-        <button type="submit" class="btn btn-primary">Confirm &amp; Deduct Materials Stock</button>
+        <button id="produce-bom-submit-btn" type="submit" class="btn btn-primary">Confirm &amp; Deduct Materials Stock</button>
       </form>
     `,
     (root) => {
@@ -4271,6 +4460,7 @@ export function openProduceBomBatchModal(state, bom, actions) {
       const form = root.querySelector("#produce-bom-form");
       const planBox = root.querySelector("#produce-bom-plan-box");
       const netOutputInp = root.querySelector("#produce-net-output");
+      const submitBtn = root.querySelector("#produce-bom-submit-btn");
 
       const renderPlan = () => {
         const plan = computeBomStockPlan({
@@ -4286,47 +4476,72 @@ export function openProduceBomBatchModal(state, bom, actions) {
         const rowsHtml = plan.deductions
           .map((d) => {
             const km = getIngredientKindMeta(d.kind);
+            const isShort = d.missingInInventory || d.shortageKg > 0.005;
             const statusHtml = d.missingInInventory
-              ? `<span class="pill pill-warn">Not in stock</span>`
+              ? `<span class="pill pill-critical">No stocks available</span>`
               : d.shortageKg > 0.005
-                ? `<span class="pill pill-critical">Short ${formatKg(d.shortageKg)} kg</span>`
+                ? `<span class="pill pill-critical">No stocks available (short ${formatKg(d.shortageKg)} kg)</span>`
                 : `<span class="pill pill-healthy">OK</span>`;
-            return `<tr>
+            return `<tr style="${isShort ? "background:#fef2f2;" : ""}">
               <td>
                 <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
                   <span class="pill ${km.pillClass}" style="padding:1px 6px; font-size:9.5px;">${escapeAttr(km.shortLabel)}</span>
                   <strong>${escapeAttr(d.materialName)}</strong>
                 </div>
               </td>
+              <td><strong>${d.missingInInventory ? "0.00 kg" : `${formatKg(d.beforeKg)} kg`}</strong></td>
               <td>${Number(d.inclusionPct || 0).toFixed(2)}%</td>
               <td><strong>-${formatKg(d.requiredKg)} kg</strong></td>
-              <td>${d.missingInInventory ? "—" : `${formatKg(d.beforeKg)} → ${formatKg(d.afterKg)} kg`}</td>
+              <td>${d.missingInInventory ? "0.00 kg" : `${formatKg(d.afterKg)} kg`}</td>
               <td>${statusHtml}</td>
             </tr>`;
           })
           .join("");
 
+        const shortListBanner = plan.hasMissingOrShort
+          ? `<div style="padding:9px 11px; border-radius:8px; background:#fef2f2; border:1px solid #fca5a5; color:#991b1b; font-size:12px;">
+              <strong>No stocks available — Production blocked.</strong>
+              The following material(s) are missing or below the required amount for this ${formatKg(plan.batchWeightKg)} kg batch:
+              <div style="margin-top:4px; display:flex; gap:6px; flex-wrap:wrap;">
+                ${plan.shortages
+                  .map(
+                    (s) =>
+                      `<span class="pill pill-critical" style="font-size:10px;">${escapeAttr(s.materialName)}: ${s.missingInInventory ? "0 kg on hand" : `${formatKg(s.beforeKg)} / ${formatKg(s.requiredKg)} kg`}</span>`
+                  )
+                  .join("")}
+              </div>
+            </div>`
+          : "";
+
         const outputSummary =
           plan.output && plan.output.shouldAdd
             ? `<div style="padding:8px 10px; border-radius:8px; background:${bomType === "BASEMIX" ? "#fef6dd" : "#f5ecff"}; border:1px solid ${bomType === "BASEMIX" ? "#fcd34d" : "#d8b4fe"}; font-size:12px;">
-                Output added to stock: <strong>+${formatKg(plan.output.netOutputKg)} kg</strong> of <strong>${escapeAttr(plan.output.materialName)}</strong>
+                Output added to stock (flagged <strong>From Production</strong>): <strong>+${formatKg(plan.output.netOutputKg)} kg</strong> of <strong>${escapeAttr(plan.output.materialName)}</strong>
                 (${formatKg(plan.output.beforeKg)} → <strong>${formatKg(plan.output.afterKg)} kg</strong>${plan.output.shouldCreate ? " • new material record will be created" : ""})
               </div>`
             : "";
 
+        if (submitBtn) {
+          submitBtn.disabled = plan.hasMissingOrShort;
+          submitBtn.textContent = plan.hasMissingOrShort
+            ? "No Stocks Available — Cannot Produce"
+            : "Confirm & Deduct Materials Stock";
+        }
+
         planBox.innerHTML = `
           <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px;">
-            <strong>Stock Deduction Preview (${formatKg(plan.totalRequiredKg)} kg total ingredients)</strong>
+            <strong>Existing Stocks &amp; Deduction Preview (${formatKg(plan.totalRequiredKg)} kg total required)</strong>
             ${
               plan.hasMissingOrShort
-                ? `<span class="pill pill-warn">${plan.shortages.length} short / missing item(s)</span>`
+                ? `<span class="pill pill-critical">No stocks available (${plan.shortages.length} short)</span>`
                 : `<span class="pill pill-healthy">All stock sufficient</span>`
             }
           </div>
+          ${shortListBanner}
           ${outputSummary}
           <div class="table-wrap" style="max-height:260px; overflow-y:auto;">
             <table>
-              <thead><tr><th>Ingredient</th><th>%</th><th>Deduct</th><th>Before → After</th><th>Check</th></tr></thead>
+              <thead><tr><th>Ingredient</th><th>Existing Stock</th><th>%</th><th>Required</th><th>After</th><th>Status</th></tr></thead>
               <tbody>${rowsHtml}</tbody>
             </table>
           </div>
@@ -4345,6 +4560,20 @@ export function openProduceBomBatchModal(state, bom, actions) {
 
       form.onsubmit = async (e) => {
         e.preventDefault();
+        const checkPlan = computeBomStockPlan({
+          bom,
+          batchWeightKg: Math.max(0.1, Number(form.batchWeightKg.value || defaultBatchKg)),
+          rawMaterials: state.rawMaterials || [],
+          addOutputToStock: isIntermediate ? Boolean(form.addOutputToStock?.checked) : false,
+          yieldLossPctOverride: Math.min(50, Math.max(0, Number(form.yieldLossPct.value || 0)))
+        });
+        if (checkPlan.hasMissingOrShort) {
+          actions.showToast?.(
+            `No stocks available for ${checkPlan.shortages.map((s) => s.materialName).slice(0, 3).join(", ")}. Production blocked.`
+          );
+          renderPlan();
+          return;
+        }
         await actions.produceBomBatch(bom, {
           date: form.date.value,
           batchWeightKg: Number(form.batchWeightKg.value || defaultBatchKg),
@@ -4356,6 +4585,155 @@ export function openProduceBomBatchModal(state, bom, actions) {
           remarks: matchedSku?.defaultRemarks || LINE_REMARKS_OPTIONS[0]
         });
       };
+    }
+  );
+}
+
+export function openBomProductionReportModal(state, actions) {
+  const secFilter = state.sectionFilter || "ALL";
+  const summary = buildBomProductionSummary({
+    boms: state.boms || [],
+    rawMaterials: state.rawMaterials || [],
+    breadcrumbs: state.breadcrumbs || [],
+    batches: state.batches || [],
+    sectionFilter: secFilter
+  });
+
+  const stageRowsHtml = [
+    ["PREMIX", "1. Premix BOM", "pill-premix", summary.byStage.PREMIX],
+    ["BASEMIX", "2. Basemix BOM", "pill-basemix", summary.byStage.BASEMIX],
+    ["FINISHED_GOODS", "3. Finished Goods BOM", "pill-fg", summary.byStage.FINISHED_GOODS]
+  ]
+    .map(
+      ([id, label, pillCls, st]) => `
+        <tr>
+          <td><span class="pill ${pillCls}">${escapeAttr(label)}</span></td>
+          <td>${st.bomCount} (${st.producedBomCount} produced)</td>
+          <td><strong>${st.totalRuns}</strong></td>
+          <td><strong>${formatKg(st.totalOutputKg)} kg</strong></td>
+          <td>${id === "FINISHED_GOODS" ? "See Inventory" : `${formatKg(st.currentStockKg)} kg`}</td>
+        </tr>`
+    )
+    .join("");
+
+  const bomRowsHtml = summary.bomRows.length
+    ? summary.bomRows
+        .map(
+          (r) => `
+            <tr>
+              <td>
+                <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+                  <span class="pill ${r.pillClass}" style="padding:1px 6px; font-size:9.5px;">${escapeAttr(r.stageShort)}</span>
+                  <strong>${escapeAttr(r.productName)}</strong>
+                  ${r.fromProduction ? `<span class="pill pill-prod" style="padding:1px 6px; font-size:9.5px;">From Production</span>` : ""}
+                </div>
+                <div style="font-size:10.5px; color:var(--muted);">${escapeAttr(r.section)} • Base ${formatKg(r.batchBaseKg)} kg • ${r.ingredientCount} ingr</div>
+              </td>
+              <td><strong>${r.runs}</strong></td>
+              <td><strong>${formatKg(r.totalKg)} kg</strong></td>
+              <td>${r.runs > 0 ? `${formatKg(r.lastKg)} kg` : "—"}</td>
+              <td>${r.lastDate ? escapeAttr(r.lastDate) : '<span style="color:var(--muted);">Not yet</span>'}</td>
+              <td>${r.inInventory ? `${formatKg(r.currentStockKg)} kg` : "—"}</td>
+            </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="6" class="empty-state">No Feed BOM formulas found for this plant filter.</td></tr>`;
+
+  const recentRunsHtml = summary.recentRuns.length
+    ? summary.recentRuns
+        .slice(0, 40)
+        .map(
+          (run) => `
+            <tr>
+              <td>${escapeAttr(run.date || "—")}</td>
+              <td><span class="pill ${run.pillClass}" style="padding:1px 6px; font-size:9.5px;">${escapeAttr(run.stageLabel)}</span></td>
+              <td><strong>${escapeAttr(run.productName || "—")}</strong></td>
+              <td>${formatKg(run.outputKg)} kg</td>
+              <td>${run.deductedKg > 0 ? `-${formatKg(run.deductedKg)} kg` : "—"}</td>
+              <td style="font-size:11px; color:var(--muted);">${escapeAttr(run.source)}</td>
+            </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="6" class="empty-state">No Feed BOM production runs logged yet.</td></tr>`;
+
+  openModal(
+    `Feed BOM Production Summary Report`,
+    `
+      <div style="display:grid; gap:12px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+          <span style="font-size:12px; color:var(--muted);">Plant Scope: <strong>${escapeAttr(secFilter)}</strong> • All 3 stages (Premix → Basemix → Finished Goods)</span>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button id="bom-rep-copy-btn" type="button" class="btn btn-sm">Copy Summary</button>
+            <button id="bom-rep-csv-btn" type="button" class="btn btn-sm">Export CSV</button>
+            <button id="bom-rep-print-btn" type="button" class="btn btn-primary btn-sm">Print</button>
+          </div>
+        </div>
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-label">Total Formulas</div>
+            <div class="kpi-value">${summary.totalBoms}</div>
+            <div class="kpi-sub">${summary.producedBomCount} produced at least once</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Total Production Runs</div>
+            <div class="kpi-value">${summary.totalRuns}</div>
+            <div class="kpi-sub">All BOM stages combined</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Total Output Produced</div>
+            <div class="kpi-value">${formatKg(summary.totalProducedKg)} kg</div>
+            <div class="kpi-sub">Cumulative recorded output</div>
+          </div>
+        </div>
+        <div>
+          <h4 style="margin:0 0 6px; font-size:13px;">Stage Summary</h4>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Stage</th><th>Formulas</th><th>Runs</th><th>Total Produced</th><th>Current Stock</th></tr></thead>
+              <tbody>${stageRowsHtml}</tbody>
+            </table>
+          </div>
+        </div>
+        <div>
+          <h4 style="margin:0 0 6px; font-size:13px;">Per-BOM Production History (${summary.bomRows.length})</h4>
+          <div class="table-wrap" style="max-height:280px; overflow-y:auto;">
+            <table>
+              <thead><tr><th>Formula</th><th>Runs</th><th>Total Produced</th><th>Last Batch</th><th>Last Date</th><th>Stock</th></tr></thead>
+              <tbody>${bomRowsHtml}</tbody>
+            </table>
+          </div>
+        </div>
+        <div>
+          <h4 style="margin:0 0 6px; font-size:13px;">Recent Production Runs (${Math.min(40, summary.recentRuns.length)})</h4>
+          <div class="table-wrap" style="max-height:220px; overflow-y:auto;">
+            <table>
+              <thead><tr><th>Date</th><th>Stage</th><th>Formula</th><th>Output</th><th>Stock Deducted</th><th>Source</th></tr></thead>
+              <tbody>${recentRunsHtml}</tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    `,
+    (root) => {
+      root.querySelector(".modal")?.classList.add("modal-wide");
+      root.querySelector("#bom-rep-copy-btn")?.addEventListener("click", async () => {
+        const text = buildBomProductionSummaryText(summary);
+        try {
+          await navigator.clipboard.writeText(text);
+          actions.showToast?.("Copied Feed BOM production summary.");
+        } catch {
+          actions.showToast?.("Could not copy automatically. Please use Export CSV.");
+        }
+      });
+      root.querySelector("#bom-rep-csv-btn")?.addEventListener("click", () => {
+        actions.downloadCsv?.(
+          `Feed_BOM_Production_Summary_${todayIsoDate()}.csv`,
+          buildBomProductionCsvRows(summary)
+        );
+      });
+      root.querySelector("#bom-rep-print-btn")?.addEventListener("click", () => {
+        window.print();
+      });
     }
   );
 }

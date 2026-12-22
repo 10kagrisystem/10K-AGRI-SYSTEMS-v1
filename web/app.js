@@ -43,6 +43,9 @@ import {
   buildBatchCreatePayload,
   buildBatchUpdatePayload,
   buildBomCreatePayload,
+  buildBomProductionCsvRows,
+  buildBomProductionSummary,
+  buildBomProductionSummaryText,
   buildBomUpdatePayload,
   buildBreadcrumbPayload,
   buildCsvReport,
@@ -98,9 +101,11 @@ import {
   computeSkuSummaries,
   countRecordsUsingPlant,
   effectiveDispatchWeightKg,
+  extractBomProductionMeta,
   extractPlantFromWorkspaceName,
   findMatchingBomForProduct,
   findMatchingInviteByCodeOrLink,
+  formatBomNotesWithProduction,
   formatPlantWorkspaceName,
   generatePendingInvitePass,
   getBomTypeMeta,
@@ -120,6 +125,7 @@ import {
   parseBulkBatchRows,
   parseInviteQueryParams,
   readExplicitWorkspaceChoice,
+  markSupplierAsFromProduction,
   resolveRole,
   resolveSnapshotModulesForBranch,
   resolveWorkspacePlants,
@@ -129,12 +135,12 @@ import {
   sanitizePlantSectionsList,
   summarizeSelectedOrders,
   todayIsoDate
-} from "./operations.js?v=20261221a";
+} from "./operations.js?v=20261221d";
 import {
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261221a";
+} from "./snapshot.js?v=20261221d";
 import {
   escapeHtml,
   formatNum,
@@ -154,12 +160,13 @@ import {
   renderScheduleTab,
   renderSummaryTab,
   renderTeamTab
-} from "./views.js?v=20261221a";
+} from "./views.js?v=20261221d";
 import {
   closeModal,
   openAdjustRawModal,
   openBatchModal,
   openBomModal,
+  openBomProductionReportModal,
   openBulkBatchModal,
   openCompleteScheduleModal,
   openConfirmModal,
@@ -183,7 +190,7 @@ import {
   openSelectiveResetModal,
   openSkuModal,
   openSkuTemplateModal
-} from "./modals.js?v=20261221c";
+} from "./modals.js?v=20261221d";
 
 const firebaseApp = initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(firebaseApp);
@@ -454,6 +461,9 @@ function buildBomStockFirestoreOps(ownerId, plan, dateStr = todayIsoDate()) {
   }
 
   const outputMatId = plan?.output?.shouldAdd && plan.output.material?.id ? plan.output.material.id : "";
+  const flaggedOutputSupplier = plan?.output?.shouldAdd
+    ? markSupplierAsFromProduction(plan.output.material?.supplierName || plan.output.supplierName, plan.bomType)
+    : "";
   for (const [matId, entry] of aggregated.entries()) {
     const beforeKg = Number(entry.material.currentStockKg || 0);
     let nextStockKg = Math.max(0, Number((beforeKg - entry.requiredKg).toFixed(2)));
@@ -466,6 +476,7 @@ function buildBomStockFirestoreOps(ownerId, plan, dateStr = todayIsoDate()) {
       data: buildRawMaterialUpdatePayload(
         {
           ...entry.material,
+          supplierName: matId === outputMatId ? flaggedOutputSupplier : entry.material.supplierName,
           currentStockKg: nextStockKg,
           lastRestockedDate: matId === outputMatId ? dateStr : entry.material.lastRestockedDate || dateStr
         },
@@ -486,6 +497,7 @@ function buildBomStockFirestoreOps(ownerId, plan, dateStr = todayIsoDate()) {
           data: buildRawMaterialUpdatePayload(
             {
               ...plan.output.material,
+              supplierName: flaggedOutputSupplier,
               currentStockKg: nextOutStock,
               lastRestockedDate: dateStr
             },
@@ -508,7 +520,7 @@ function buildBomStockFirestoreOps(ownerId, plan, dateStr = todayIsoDate()) {
             usageSharePct: plan.bomType === "BASEMIX" ? 10 : 1,
             leadTimeDays: 2,
             safetyDays: 1,
-            supplierName: plan.output.supplierName || plan.bomMeta.supplierDefault,
+            supplierName: flaggedOutputSupplier || markSupplierAsFromProduction(plan.output.supplierName, plan.bomType),
             alertsEnabled: true,
             lastRestockedDate: dateStr
           },
@@ -2558,6 +2570,11 @@ function confirmDeleteSelectedSkus(skusToDelete = []) {
 
 const modalActions = {
   showToast,
+  downloadCsv(filename, rows) {
+    const headers = Array.isArray(rows) && rows.length ? rows[0] : [];
+    const dataRows = Array.isArray(rows) && rows.length > 1 ? rows.slice(1) : [];
+    downloadCsv(filename, headers, dataRows);
+  },
 
   get canDeleteSkus() {
     return getActiveRole().canDeleteSkus;
@@ -3519,7 +3536,8 @@ const modalActions = {
           materialId: line.materialId || matched?.id || createdId || ""
         };
       });
-      const resolvedInput = { ...input, bomType, lines: resolvedLines };
+      const preservedProdMeta = existingBom?.id ? extractBomProductionMeta(existingBom) : null;
+      const resolvedInput = { ...input, bomType, lines: resolvedLines, prodMeta: preservedProdMeta };
 
       if (existingBom?.id) {
         await updateDoc(
@@ -3560,17 +3578,32 @@ const modalActions = {
         addOutputToStock: input.addOutputToStock,
         yieldLossPctOverride: input.yieldLossPct
       });
+      if (plan.hasMissingOrShort) {
+        const shortNames = plan.shortages.map((s) => s.materialName).slice(0, 4).join(", ");
+        showToast(`No stocks available for ${shortNames}. Production blocked.`);
+        logBreadcrumb({
+          category: "Inventory",
+          action: `Blocked ${plan.bomMeta.label}`,
+          details: `${bom.productName} • No stocks available (${shortNames})`,
+          entityRef: bom.id || "",
+          severity: "Warning"
+        });
+        return;
+      }
+
       const dateStr = input.date || todayIsoDate();
       const stockOps = buildBomStockFirestoreOps(ownerId, plan, dateStr);
       const ops = [...stockOps.ops];
 
       const isFg = plan.bomType === "FINISHED_GOODS";
+      const netOutputKg = Number(
+        plan.output ? plan.output.netOutputKg : Math.max(0.1, plan.batchWeightKg * (1 - plan.yieldLossPct / 100)).toFixed(2)
+      );
       let loggedBatchId = "";
       if (isFg && input.logFinishedBatch) {
         loggedBatchId = makeDocId("bat");
         const bagWt = Math.max(0.1, Number(input.bagWeightKg || 25));
         const bags = Math.max(1, Number(input.bagsProduced || Math.round(plan.batchWeightKg / bagWt)));
-        const netFgKg = Number(Math.max(0.1, plan.batchWeightKg * (1 - plan.yieldLossPct / 100)).toFixed(2));
         ops.push({
           type: "set",
           ref: doc(db, "users", ownerId, "production_batches", loggedBatchId),
@@ -3582,11 +3615,29 @@ const modalActions = {
               productName: bom.productName,
               bagsProduced: bags,
               bagWeightKg: bagWt,
-              actualRecoveredKg: netFgKg,
+              actualRecoveredKg: netOutputKg,
               remarks: input.remarks || `${plan.bomMeta.label} production`
             },
             serverTimestamp()
           )
+        });
+      }
+
+      if (bom?.id) {
+        const prevProd = extractBomProductionMeta(bom);
+        const nextProd = {
+          runs: prevProd.runs + 1,
+          totalKg: Number((prevProd.totalKg + netOutputKg).toFixed(2)),
+          lastKg: Number(netOutputKg.toFixed(2)),
+          lastDate: dateStr
+        };
+        ops.push({
+          type: "update",
+          ref: doc(db, "users", ownerId, "boms", bom.id),
+          data: {
+            notes: formatBomNotesWithProduction(plan.bomType, bom.notes, nextProd),
+            updatedAt: serverTimestamp()
+          }
         });
       }
 
@@ -3600,7 +3651,7 @@ const modalActions = {
 
       const outText =
         plan.output && plan.output.shouldAdd
-          ? ` • +${formatNum(plan.output.netOutputKg, 1)} kg ${plan.bomMeta.shortLabel} added`
+          ? ` • +${formatNum(plan.output.netOutputKg, 1)} kg ${plan.bomMeta.shortLabel} added (From Production)`
           : loggedBatchId
             ? ` • Finished Goods batch logged`
             : "";
@@ -3610,7 +3661,7 @@ const modalActions = {
       logBreadcrumb({
         category: "Inventory",
         action: `Produced ${plan.bomMeta.label}`,
-        details: `${bom.productName} (${formatNum(plan.batchWeightKg, 1)} kg • -${formatNum(stockOps.deductedTotalKg, 1)} kg stock${outText})`,
+        details: `${bom.productName} | Output: ${formatNum(netOutputKg, 2)} kg | Batch: ${formatNum(plan.batchWeightKg, 2)} kg | Deducted: ${formatNum(stockOps.deductedTotalKg, 2)} kg | Date: ${dateStr}`,
         entityRef: bom.id || loggedBatchId,
         severity: "Success"
       });
@@ -5499,6 +5550,10 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
   if (bomAddBasemixBomBtn) {
     bomAddBasemixBomBtn.onclick = () => openBomModal(state, null, modalActions, { defaultBomType: "BASEMIX" });
   }
+  const bomOpenProdReportBtn = document.getElementById("bom-open-prod-report-btn");
+  if (bomOpenProdReportBtn) {
+    bomOpenProdReportBtn.onclick = () => openBomProductionReportModal(state, modalActions);
+  }
 
   const bomAddRawBtn = document.getElementById("bom-add-raw-btn");
   if (bomAddRawBtn) bomAddRawBtn.onclick = () => openRawMaterialModal(null, modalActions);
@@ -5807,6 +5862,40 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
       const text = buildMessengerSummaryText(buildCurrentReport());
       await navigator.clipboard.writeText(text);
       showToast("Copied formatted Messenger summary to clipboard.");
+    };
+  }
+
+  const repBomCopyBtn = document.getElementById("report-bom-copy-btn");
+  if (repBomCopyBtn) {
+    repBomCopyBtn.onclick = async () => {
+      const bomSummary = buildBomProductionSummary({
+        boms: state.boms || [],
+        rawMaterials: state.rawMaterials || [],
+        breadcrumbs: state.breadcrumbs || [],
+        batches: state.batches || [],
+        sectionFilter: state.reportSectionFilter || "ALL",
+        startDate: state.reportStartDate || "",
+        endDate: state.reportEndDate || ""
+      });
+      await navigator.clipboard.writeText(buildBomProductionSummaryText(bomSummary));
+      showToast("Copied Feed BOM production summary to clipboard.");
+    };
+  }
+
+  const repBomCsvBtn = document.getElementById("report-bom-export-csv-btn");
+  if (repBomCsvBtn) {
+    repBomCsvBtn.onclick = () => {
+      const bomSummary = buildBomProductionSummary({
+        boms: state.boms || [],
+        rawMaterials: state.rawMaterials || [],
+        breadcrumbs: state.breadcrumbs || [],
+        batches: state.batches || [],
+        sectionFilter: state.reportSectionFilter || "ALL",
+        startDate: state.reportStartDate || "",
+        endDate: state.reportEndDate || ""
+      });
+      const rows = buildBomProductionCsvRows(bomSummary);
+      downloadCsv(`Feed_BOM_Production_Summary_${todayIsoDate()}.csv`, rows[0], rows.slice(1));
     };
   }
 

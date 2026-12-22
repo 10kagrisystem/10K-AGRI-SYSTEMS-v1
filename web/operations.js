@@ -213,9 +213,42 @@ export const BOM_TYPE_OPTIONS = [
   BOM_TYPES.PREMIX
 ];
 
+const BOM_PROD_META_RE = /\s*\[Prod:\s*(\d+)\s*\|\s*Total:\s*([\d.]+)\s*kg\s*\|\s*Last:\s*([\d.]+)\s*kg\s*@\s*([^\]]+)\]\s*/i;
+
+export function isMaterialFromProduction(materialOrSupplier) {
+  const sup =
+    typeof materialOrSupplier === "string"
+      ? materialOrSupplier
+      : String(materialOrSupplier?.supplierName || materialOrSupplier?.notes || "");
+  return /from\s+production/i.test(sup);
+}
+
+export function markSupplierAsFromProduction(supplierName = "", bomType = "PREMIX") {
+  const meta = getBomTypeMeta(bomType);
+  const base = String(supplierName || meta.supplierDefault || "Premix Materials")
+    .replace(/\s*•\s*from\s+production/ig, "")
+    .trim();
+  const safeBase = base || meta.supplierDefault || "Premix Materials";
+  return `${safeBase} • From Production`.slice(0, 120);
+}
+
+export function extractBomProductionMeta(bomOrNotes) {
+  const rawNotes = typeof bomOrNotes === "string" ? bomOrNotes : String(bomOrNotes?.notes || "");
+  const m = rawNotes.match(BOM_PROD_META_RE);
+  if (!m) {
+    return { runs: 0, totalKg: 0, lastKg: 0, lastDate: "" };
+  }
+  const runs = Math.max(0, Math.round(Number(m[1] || 0)));
+  const totalKg = Math.max(0, Number(m[2] || 0));
+  const lastKg = Math.max(0, Number(m[3] || 0));
+  const lastDate = String(m[4] || "").trim();
+  return { runs, totalKg, lastKg, lastDate: lastDate === "—" ? "" : lastDate };
+}
+
 export function stripBomTypeTag(notes = "") {
   return String(notes || "")
     .replace(/^\s*\[(?:premix|basemix|base\s*mix|finished\s*goods?)\s*bom\]\s*/i, "")
+    .replace(BOM_PROD_META_RE, " ")
     .trim();
 }
 
@@ -237,12 +270,26 @@ export function getBomTypeMeta(bomOrType) {
   return BOM_TYPES[typeId] || BOM_TYPES.FINISHED_GOODS;
 }
 
-export function formatBomNotesWithType(bomType, notes = "") {
+export function formatBomNotesWithType(bomType, notes = "", prodMeta = null) {
+  const metaToKeep = prodMeta !== null ? prodMeta : extractBomProductionMeta(notes);
   const cleanNotes = stripBomTypeTag(notes);
   const meta = getBomTypeMeta(bomType);
-  if (!meta.tagPrefix) return cleanNotes.slice(0, 300);
-  if (!cleanNotes) return meta.tagPrefix;
-  return `${meta.tagPrefix} ${cleanNotes}`.slice(0, 300);
+  const prefix = meta.tagPrefix ? `${meta.tagPrefix} ` : "";
+  const prodTag =
+    metaToKeep && Number(metaToKeep.runs || 0) > 0
+      ? `[Prod: ${Math.max(1, Math.round(Number(metaToKeep.runs)))} | Total: ${Number(metaToKeep.totalKg || 0).toFixed(2)} kg | Last: ${Number(metaToKeep.lastKg || 0).toFixed(2)} kg @ ${metaToKeep.lastDate || "—"}]`
+      : "";
+  if (!prodTag) {
+    return `${prefix}${cleanNotes}`.trim().slice(0, 300);
+  }
+  const reserve = prefix.length + prodTag.length + (cleanNotes ? 1 : 0);
+  const maxUserLen = Math.max(0, 300 - reserve);
+  const trimmedUser = cleanNotes.slice(0, maxUserLen).trim();
+  return `${prefix}${trimmedUser}${trimmedUser ? " " : ""}${prodTag}`.trim().slice(0, 300);
+}
+
+export function formatBomNotesWithProduction(bomType, notes = "", prodMeta = null) {
+  return formatBomNotesWithType(bomType, notes, prodMeta);
 }
 
 export function formatSupplierTagForSector(sectorId, rawSupplier = "") {
@@ -496,7 +543,8 @@ export function buildUnifiedBomMaterialList({
       defaultInclusionPct: Math.max(0.1, Number(m.usageSharePct || prev?.defaultInclusionPct || 5)),
       currentStockKg: stockKg,
       inInventory: Boolean(m.id || m.inInventory !== false),
-      sourceLabel: `In Stock: ${formatKg(stockKg)} kg`,
+      fromProduction: isMaterialFromProduction(m),
+      sourceLabel: `In Stock: ${formatKg(stockKg)} kg${isMaterialFromProduction(m) ? " • From Production" : ""}`,
       supplierName: String(m.supplierName || prev?.supplierName || "").trim(),
       reorderThresholdKg: Math.max(0, Number(m.reorderThresholdKg ?? prev?.reorderThresholdKg ?? 200)),
       leadTimeDays: Math.max(1, Number(m.leadTimeDays ?? prev?.leadTimeDays ?? 4)),
@@ -696,6 +744,8 @@ export function computeBomStockPlan({
     shortages,
     totalRequiredKg,
     hasMissingOrShort: shortages.length > 0,
+    canProduce: shortages.length === 0,
+    outOfStockStatus: shortages.length > 0 ? "No stocks available" : "Ready",
     matchedCount: deductions.filter((d) => Boolean(d.material?.id)).length,
     output: isIntermediate
       ? {
@@ -703,7 +753,7 @@ export function computeBomStockPlan({
           materialId: outputMat?.id || "",
           materialName: outputMat?.name || outputName,
           sector: bomType === "BASEMIX" ? MATERIAL_SECTORS.BASEMIX : MATERIAL_SECTORS.PREMIX,
-          supplierName: bomMeta.supplierDefault,
+          supplierName: markSupplierAsFromProduction(outputMat?.supplierName || bomMeta.supplierDefault, bomType),
           category: "Premix & Additives",
           grossKg: safeBatchKg,
           yieldLossPct: safeYieldLoss,
@@ -2502,7 +2552,7 @@ export function buildBomCreatePayload(uid, input, serverTimestampValue) {
     batchBaseKg: Math.min(100000, Math.max(1, Number(input.batchBaseKg || 1000))),
     yieldLossPct: Math.min(50, Math.max(0, Number(input.yieldLossPct || 1.5))),
     lines,
-    notes: formatBomNotesWithType(input.bomType || inferBomType(input), input.notes),
+    notes: formatBomNotesWithType(input.bomType || inferBomType(input), input.notes, input.prodMeta !== undefined ? input.prodMeta : null),
     createdAt: serverTimestampValue,
     updatedAt: serverTimestampValue
   };
@@ -5613,3 +5663,276 @@ export function summarizeSelectedSkus(summaries = [], selectedIds = new Set()) {
     criticalCount
   };
 }
+
+function parseBreadcrumbBomRun(bc) {
+  const action = String(bc?.action || "").trim();
+  const isPremix = /^produced\s+premix\s+bom/i.test(action);
+  const isBasemix = /^produced\s+basemix\s+bom/i.test(action);
+  const isFg = /^produced\s+finished\s+goods\s+bom/i.test(action);
+  if (!isPremix && !isBasemix && !isFg) return null;
+  const bomType = isPremix ? "PREMIX" : isBasemix ? "BASEMIX" : "FINISHED_GOODS";
+  const details = String(bc?.details || "");
+  // New structured format: "NAME | Output: X kg | Batch: Y kg | Deducted: Z kg | Date: YYYY-MM-DD"
+  const prodNameMatch = details.match(/^([^|(]+?)(?:\s*\||\s*\(|$)/);
+  const outputMatch = details.match(/Output:\s*([\d.,]+)\s*kg/i) || details.match(/\+([\d.,]+)\s*kg/i);
+  const batchMatch = details.match(/Batch:\s*([\d.,]+)\s*kg/i) || details.match(/\(([\d.,]+)\s*kg/i);
+  const deductedMatch = details.match(/Deducted:\s*([\d.,]+)\s*kg/i) || details.match(/-([\d.,]+)\s*kg\s*stock/i);
+  const dateMatch = details.match(/Date:\s*(\d{4}-\d{2}-\d{2})/i);
+  const parseNum = (m) => (m ? Number(String(m[1]).replace(/,/g, "")) || 0 : 0);
+  const batchKg = parseNum(batchMatch);
+  const outputKg = parseNum(outputMatch) || batchKg;
+  const deductedKg = parseNum(deductedMatch);
+  return {
+    id: bc.id || "",
+    bomId: String(bc.entityRef || "").trim(),
+    bomType,
+    productName: prodNameMatch ? prodNameMatch[1].trim() : "",
+    date: dateMatch ? dateMatch[1] : String(bc.dateStr || "").trim(),
+    timeLabel: String(bc.timeLabel || "").trim(),
+    batchKg: Number(batchKg.toFixed(2)),
+    outputKg: Number(outputKg.toFixed(2)),
+    deductedKg: Number(deductedKg.toFixed(2)),
+    source: "BOM Production",
+    timestampMillis: Number(bc.timestampMillis || 0)
+  };
+}
+
+export function buildBomProductionSummary({
+  boms = [],
+  rawMaterials = [],
+  breadcrumbs = [],
+  batches = [],
+  sectionFilter = "ALL",
+  startDate = "",
+  endDate = ""
+} = {}) {
+  const secFilter = String(sectionFilter || "ALL").trim();
+  const matchesSection = (sec) => secFilter === "ALL" || String(sec || "").trim().toLowerCase() === secFilter.toLowerCase();
+  const inDateRange = (dateStr) => {
+    const d = String(dateStr || "").trim();
+    if (!d) return !startDate && !endDate;
+    if (startDate && d < startDate) return false;
+    if (endDate && d > endDate) return false;
+    return true;
+  };
+
+  const matByName = new Map(
+    (rawMaterials || []).map((m) => [String(m?.name || "").trim().toLowerCase(), m])
+  );
+  const bomById = new Map((boms || []).filter((b) => b?.id).map((b) => [b.id, b]));
+  const scopedBoms = (boms || []).filter((b) => matchesSection(b?.section));
+
+  const parsedBcRuns = (breadcrumbs || [])
+    .map(parseBreadcrumbBomRun)
+    .filter(Boolean)
+    .map((run) => {
+      const matchedBom = bomById.get(run.bomId);
+      return {
+        ...run,
+        section: matchedBom?.section || "",
+        productName: run.productName || matchedBom?.productName || ""
+      };
+    });
+
+  // Index breadcrumb runs by bomId and by normalized productName+type
+  const bcRunsByBom = new Map();
+  for (const run of parsedBcRuns) {
+    const key = run.bomId || `${run.bomType}::${run.productName.toLowerCase()}`;
+    if (!bcRunsByBom.has(key)) bcRunsByBom.set(key, []);
+    bcRunsByBom.get(key).push(run);
+  }
+
+  // Also include FG production batches when matching a FINISHED_GOODS BOM
+  const batchRunsByProduct = new Map();
+  for (const bat of batches || []) {
+    const pKey = String(bat?.productName || "").trim().toLowerCase();
+    if (!pKey) continue;
+    if (!batchRunsByProduct.has(pKey)) batchRunsByProduct.set(pKey, []);
+    batchRunsByProduct.get(pKey).push({
+      id: bat.id || "",
+      bomType: "FINISHED_GOODS",
+      productName: bat.productName,
+      section: bat.section || "",
+      date: String(bat.date || "").trim(),
+      timeLabel: "",
+      batchKg: Number(bat.expectedWeightKg || bat.actualRecoveredKg || 0),
+      outputKg: Number(bat.actualRecoveredKg || 0),
+      deductedKg: 0,
+      source: "Batch Log",
+      timestampMillis: 0
+    });
+  }
+
+  const byStage = {
+    PREMIX: { bomCount: 0, producedBomCount: 0, totalRuns: 0, totalOutputKg: 0, currentStockKg: 0 },
+    BASEMIX: { bomCount: 0, producedBomCount: 0, totalRuns: 0, totalOutputKg: 0, currentStockKg: 0 },
+    FINISHED_GOODS: { bomCount: 0, producedBomCount: 0, totalRuns: 0, totalOutputKg: 0, currentStockKg: 0 }
+  };
+
+  const bomRows = scopedBoms
+    .map((bom) => {
+      const bomType = inferBomType(bom);
+      const bomMeta = getBomTypeMeta(bomType);
+      const storedMeta = extractBomProductionMeta(bom);
+      const pKey = String(bom.productName || "").trim().toLowerCase();
+      const matchedMat = bomType === "PREMIX" || bomType === "BASEMIX" ? matByName.get(pKey) || null : null;
+
+      const bcMatches = [
+        ...(bcRunsByBom.get(bom.id) || []),
+        ...(bcRunsByBom.get(`${bomType}::${pKey}`) || [])
+      ];
+      const bcTotalKg = bcMatches.reduce((s, r) => s + Number(r.outputKg || 0), 0);
+      const bcSorted = [...bcMatches].sort((a, b) => {
+        if (b.date !== a.date) return String(b.date).localeCompare(String(a.date));
+        return (b.timestampMillis || 0) - (a.timestampMillis || 0);
+      });
+
+      let runs = storedMeta.runs;
+      let totalKg = storedMeta.totalKg;
+      let lastKg = storedMeta.lastKg;
+      let lastDate = storedMeta.lastDate;
+
+      if (bcMatches.length > runs) {
+        runs = bcMatches.length;
+        totalKg = Number(Math.max(totalKg, bcTotalKg).toFixed(2));
+      }
+      if (bcSorted.length && (!lastDate || bcSorted[0].date >= lastDate)) {
+        if (!lastDate || bcSorted[0].date > lastDate) {
+          lastDate = bcSorted[0].date;
+          lastKg = bcSorted[0].outputKg;
+        } else if (lastKg <= 0) {
+          lastKg = bcSorted[0].outputKg;
+        }
+      }
+
+      const stageBucket = byStage[bomType] || byStage.FINISHED_GOODS;
+      stageBucket.bomCount += 1;
+      if (runs > 0) stageBucket.producedBomCount += 1;
+      stageBucket.totalRuns += runs;
+      stageBucket.totalOutputKg = Number((stageBucket.totalOutputKg + totalKg).toFixed(2));
+      const curStockKg = matchedMat ? Number(matchedMat.currentStockKg || 0) : 0;
+      if (matchedMat) {
+        stageBucket.currentStockKg = Number((stageBucket.currentStockKg + curStockKg).toFixed(2));
+      }
+
+      return {
+        bomId: bom.id || "",
+        bomType,
+        stageNumber: bomMeta.stageNumber,
+        stageLabel: bomMeta.label,
+        stageShort: bomMeta.shortLabel,
+        pillClass: bomMeta.pillClass,
+        productName: String(bom.productName || "").trim(),
+        section: String(bom.section || "").trim(),
+        batchBaseKg: Number(bom.batchBaseKg || 1000),
+        ingredientCount: (bom.lines || []).length,
+        runs,
+        totalKg: Number(totalKg.toFixed(2)),
+        lastKg: Number(lastKg.toFixed(2)),
+        lastDate: lastDate || "",
+        currentStockKg: curStockKg,
+        inInventory: Boolean(matchedMat),
+        fromProduction: matchedMat ? isMaterialFromProduction(matchedMat) : false
+      };
+    })
+    .sort((a, b) => {
+      if (a.stageNumber !== b.stageNumber) return a.stageNumber - b.stageNumber;
+      if (b.lastDate !== a.lastDate) return String(b.lastDate).localeCompare(String(a.lastDate));
+      return a.productName.localeCompare(b.productName);
+    });
+
+  // Collect recent run rows scoped by section & date
+  const recentRuns = [];
+  for (const run of parsedBcRuns) {
+    if (run.section && !matchesSection(run.section)) continue;
+    if (!inDateRange(run.date)) continue;
+    recentRuns.push({
+      ...run,
+      stageLabel: getBomTypeMeta(run.bomType).shortLabel,
+      pillClass: getBomTypeMeta(run.bomType).pillClass
+    });
+  }
+  const seenFgRunKey = new Set(
+    recentRuns
+      .filter((r) => r.bomType === "FINISHED_GOODS")
+      .map((r) => `${r.date}|${r.productName.toLowerCase()}|${Math.round(r.outputKg)}`)
+  );
+  for (const bom of scopedBoms) {
+    if (inferBomType(bom) !== "FINISHED_GOODS") continue;
+    const pKey = String(bom.productName || "").trim().toLowerCase();
+    for (const br of batchRunsByProduct.get(pKey) || []) {
+      if (!matchesSection(br.section) || !inDateRange(br.date)) continue;
+      const key = `${br.date}|${br.productName.toLowerCase()}|${Math.round(br.outputKg)}`;
+      if (seenFgRunKey.has(key)) continue;
+      seenFgRunKey.add(key);
+      recentRuns.push({
+        ...br,
+        bomId: bom.id || "",
+        stageLabel: "Finished Goods",
+        pillClass: "pill-fg"
+      });
+    }
+  }
+  recentRuns.sort((a, b) => {
+    if (b.date !== a.date) return String(b.date).localeCompare(String(a.date));
+    return (b.timestampMillis || 0) - (a.timestampMillis || 0);
+  });
+
+  return {
+    sectionFilter: secFilter,
+    startDate,
+    endDate,
+    totalBoms: bomRows.length,
+    producedBomCount: bomRows.filter((r) => r.runs > 0).length,
+    totalRuns: bomRows.reduce((s, r) => s + r.runs, 0),
+    totalProducedKg: Number(bomRows.reduce((s, r) => s + r.totalKg, 0).toFixed(2)),
+    byStage,
+    bomRows,
+    recentRuns
+  };
+}
+
+export function buildBomProductionSummaryText(summary) {
+  const lines = [
+    "*10K AGRI FEEDS - FEED BOM PRODUCTION SUMMARY*",
+    `Plant Scope: ${summary.sectionFilter || "ALL"}`,
+    `Formulas: ${summary.totalBoms} (${summary.producedBomCount} produced) | Total Runs: ${summary.totalRuns} | Total Output: ${formatKg(summary.totalProducedKg)} kg`,
+    "------------------------------",
+    `1. Premix BOM: ${summary.byStage.PREMIX.bomCount} formulas | ${summary.byStage.PREMIX.totalRuns} runs | ${formatKg(summary.byStage.PREMIX.totalOutputKg)} kg produced | Stock: ${formatKg(summary.byStage.PREMIX.currentStockKg)} kg`,
+    `2. Basemix BOM: ${summary.byStage.BASEMIX.bomCount} formulas | ${summary.byStage.BASEMIX.totalRuns} runs | ${formatKg(summary.byStage.BASEMIX.totalOutputKg)} kg produced | Stock: ${formatKg(summary.byStage.BASEMIX.currentStockKg)} kg`,
+    `3. Finished Goods BOM: ${summary.byStage.FINISHED_GOODS.bomCount} formulas | ${summary.byStage.FINISHED_GOODS.totalRuns} runs | ${formatKg(summary.byStage.FINISHED_GOODS.totalOutputKg)} kg produced`
+  ];
+  if (summary.bomRows.length) {
+    lines.push("", "*Per-BOM Breakdown:*");
+    for (const r of summary.bomRows) {
+      const prodTxt = r.runs > 0
+        ? `${r.runs} run(s) | ${formatKg(r.totalKg)} kg total | Last: ${formatKg(r.lastKg)} kg (${r.lastDate || "—"})`
+        : "Not produced yet";
+      lines.push(`• [${r.stageShort}] ${r.productName} (${r.section}): ${prodTxt}${r.inInventory ? ` | Stock ${formatKg(r.currentStockKg)} kg${r.fromProduction ? " [From Production]" : ""}` : ""}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+export function buildBomProductionCsvRows(summary) {
+  const rows = [
+    ["Stage", "Formula Name", "Plant Section", "Base Batch (kg)", "Ingredients", "Production Runs", "Total Produced (kg)", "Last Produced (kg)", "Last Production Date", "Current Mix Stock (kg)", "Source Flag"]
+  ];
+  for (const r of summary.bomRows || []) {
+    rows.push([
+      r.stageLabel,
+      r.productName,
+      r.section,
+      r.batchBaseKg,
+      r.ingredientCount,
+      r.runs,
+      r.totalKg.toFixed(2),
+      r.runs > 0 ? r.lastKg.toFixed(2) : "",
+      r.lastDate || "",
+      r.inInventory ? r.currentStockKg.toFixed(2) : "",
+      r.fromProduction ? "From Production" : r.inInventory ? "Manual / Synced" : ""
+    ]);
+  }
+  return rows;
+}
+
