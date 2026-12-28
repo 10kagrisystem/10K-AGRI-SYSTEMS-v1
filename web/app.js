@@ -4,6 +4,7 @@ import {
   getAuth,
   getRedirectResult,
   onAuthStateChanged,
+  reauthenticateWithPopup,
   signInWithPopup,
   signInWithRedirect,
   signOut
@@ -24,9 +25,12 @@ import {
   writeBatch
 } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
 import {
+  DEFAULT_GOOGLE_SHEETS_MODULES,
   FIREBASE_CONFIG,
   FIRESTORE_DATABASE_ID,
   FIRESTORE_PROJECT_ID,
+  GOOGLE_SHEETS_MODULES,
+  GOOGLE_SHEETS_SCOPES,
   HOSTED_WEB_URL,
   LEGACY_WORKSPACE_STORAGE_PREFIX,
   PLANT_SECTIONS,
@@ -63,6 +67,7 @@ import {
   buildDispatchUpdatePayload,
   buildFinishedGoodsSnapshotPayload,
   buildGmailWebComposeUrl,
+  buildGoogleSpreadsheetUrl,
   buildInviteDocId,
   buildInviteEmailPayload,
   buildInviteRoleUpdatePayload,
@@ -113,6 +118,7 @@ import {
   getBomTypeMeta,
   getConfiguredWorkspacePlants,
   getDefaultSnapshotModulesForBranch,
+  getEarliestRecordDate,
   getSnapshotBranchKeys,
   getWorkspaceSyncErrorSummary,
   inferBomType,
@@ -129,6 +135,7 @@ import {
   normalizeSnapshotBranchSelections,
   normalizeSnapshotModulesList,
   parseBulkBatchRows,
+  parseGoogleSpreadsheetId,
   parseInviteQueryParams,
   readExplicitWorkspaceChoice,
   resolveRole,
@@ -140,12 +147,19 @@ import {
   sanitizePlantSectionsList,
   summarizeSelectedOrders,
   todayIsoDate
-} from "./operations.js?v=20261227b";
+} from "./operations.js?v=20261228a";
 import {
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261227b";
+} from "./snapshot.js?v=20261228a";
+import {
+  buildGoogleSheetTabsData,
+  createGoogleSpreadsheet,
+  getGoogleSpreadsheetMeta,
+  listDriveSpreadsheets,
+  syncWorkspaceToGoogleSheet
+} from "./sheets.js?v=20261228a";
 import {
   escapeHtml,
   formatNum,
@@ -155,6 +169,7 @@ import {
   renderDailyLogTab,
   renderDispatchedTab,
   renderFinishedGoodsSnapshotView,
+  renderGoogleSheetsTab,
   renderHistoryTab,
   renderInventoryTab,
   renderMaterialsTab,
@@ -165,7 +180,7 @@ import {
   renderScheduleTab,
   renderSummaryTab,
   renderTeamTab
-} from "./views.js?v=20261227b";
+} from "./views.js?v=20261228a";
 import {
   closeModal,
   openAdjustRawModal,
@@ -197,7 +212,7 @@ import {
   openSelectiveResetModal,
   openSkuModal,
   openSkuTemplateModal
-} from "./modals.js?v=20261227b";
+} from "./modals.js?v=20261228a";
 
 const firebaseApp = initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(firebaseApp);
@@ -219,9 +234,10 @@ const TABS = [
   { id: "reprocess", label: "Reprocess", subtitle: "Returned feed quarantine & inventory restoration" },
   { id: "customers", label: "Customers", subtitle: "Customer directory & fulfillment summary" },
   { id: "reports", label: "Reports", subtitle: "CSV, Excel, PDF, Messenger/Email sharing, JSON backup & reset" },
+  { id: "sheets", label: "Google Sheets", subtitle: "Connect & sync live plant records, archives & history to Google Spreadsheet" },
   { id: "ai_ops", label: "10K Agri bot", subtitle: "Intelligent Bulacan Plant diagnostics, order priorities & shift assistant" },
   { id: "team", label: "Team & Access", subtitle: "Shared workspace, invites & role permissions" },
-  { id: "history", label: "History", subtitle: "Recent workspace actions & sync audit trail" }
+  { id: "history", label: "History", subtitle: "Full unlimited workspace actions & sync audit trail" }
 ];
 
 const state = {
@@ -303,6 +319,25 @@ const state = {
   reportSectionFilter: "ALL",
   reportIncludedSections: [...REPORT_SECTION_OPTIONS],
   historyCategoryFilter: "ALL",
+  historyDateFrom: "",
+  historyDateTo: "",
+  dailyArchiveDateFrom: "",
+  dailyArchiveDateTo: "",
+  dailyArchiveSearch: "",
+  googleSheets: {
+    accessToken: "",
+    busy: false,
+    error: "",
+    spreadsheetId: "",
+    spreadsheetTitle: "",
+    spreadsheetUrl: "",
+    linkInput: "",
+    newSheetTitle: "10K Agri Ops - Plant Sync",
+    selectedModules: [...DEFAULT_GOOGLE_SHEETS_MODULES],
+    driveSheets: [],
+    lastSyncedAt: "",
+    lastSyncSummary: ""
+  },
   aiOps: {
     analyzing: false,
     error: "",
@@ -663,10 +698,50 @@ function readLocalDailyLogs(ownerId) {
   }
 }
 
+function readGoogleSheetsMeta(ownerId) {
+  if (!ownerId) return null;
+  try {
+    const raw = localStorage.getItem(`10k_gsheets_meta_${ownerId}`);
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (!parsed || typeof parsed !== "object") return null;
+    const spreadsheetId = parseGoogleSpreadsheetId(parsed.spreadsheetId || "");
+    const allowedKeys = new Set(GOOGLE_SHEETS_MODULES.map((m) => m.key));
+    const selectedModules = Array.isArray(parsed.selectedModules)
+      ? parsed.selectedModules.filter((k) => allowedKeys.has(k))
+      : [...DEFAULT_GOOGLE_SHEETS_MODULES];
+    return {
+      spreadsheetId,
+      spreadsheetTitle: String(parsed.spreadsheetTitle || "").slice(0, 140),
+      spreadsheetUrl: buildGoogleSpreadsheetUrl(spreadsheetId),
+      selectedModules: selectedModules.length ? selectedModules : [...DEFAULT_GOOGLE_SHEETS_MODULES],
+      lastSyncedAt: String(parsed.lastSyncedAt || ""),
+      lastSyncSummary: String(parsed.lastSyncSummary || "").slice(0, 240)
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeGoogleSheetsMeta(ownerId, gs) {
+  if (!ownerId || !gs) return;
+  try {
+    const spreadsheetId = parseGoogleSpreadsheetId(gs.spreadsheetId || "");
+    const safeMeta = {
+      spreadsheetId,
+      spreadsheetTitle: String(gs.spreadsheetTitle || "").slice(0, 140),
+      selectedModules: Array.isArray(gs.selectedModules) ? gs.selectedModules : [...DEFAULT_GOOGLE_SHEETS_MODULES],
+      lastSyncedAt: String(gs.lastSyncedAt || ""),
+      lastSyncSummary: String(gs.lastSyncSummary || "").slice(0, 240)
+    };
+    localStorage.setItem(`10k_gsheets_meta_${ownerId}`, JSON.stringify(safeMeta));
+  } catch (_) {}
+}
+
 function writeLocalDailyLog(ownerId, record) {
   if (!ownerId || !record?.date) return;
   const existing = readLocalDailyLogs(ownerId).filter((r) => r?.date && r.date !== record.date);
-  const updated = [record, ...existing].sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 120);
+  // Keep full unlimited local archive timeline (browser quota safeguarded by try/catch)
+  const updated = [record, ...existing].sort((a, b) => String(b.date).localeCompare(String(a.date)));
   try {
     localStorage.setItem(`10k_daily_logs_${ownerId}`, JSON.stringify(updated));
   } catch (_) {}
@@ -1436,6 +1511,20 @@ function subscribeWorkspace(ownerId, { persistChoice = false } = {}) {
   state.savedDailyLogs = [];
   state.localDailyLogs = readLocalDailyLogs(ownerId);
   state.snapshotBranchSelections = readSnapshotBranchSelections(ownerId);
+  const savedGsMeta = readGoogleSheetsMeta(ownerId);
+  state.googleSheets = {
+    ...state.googleSheets,
+    busy: false,
+    error: "",
+    spreadsheetId: savedGsMeta?.spreadsheetId || "",
+    spreadsheetTitle: savedGsMeta?.spreadsheetTitle || "",
+    spreadsheetUrl: savedGsMeta?.spreadsheetUrl || "",
+    linkInput: savedGsMeta?.spreadsheetUrl || "",
+    selectedModules: savedGsMeta?.selectedModules || [...DEFAULT_GOOGLE_SHEETS_MODULES],
+    lastSyncedAt: savedGsMeta?.lastSyncedAt || "",
+    lastSyncSummary: savedGsMeta?.lastSyncSummary || "",
+    driveSheets: []
+  };
   state.workspaceSync.membershipError = "";
   state.workspaceSync.collectionErrors = {};
   activeAiChat = null;
@@ -4642,6 +4731,8 @@ function render() {
     viewRoot.innerHTML = renderCustomersTab(state, activeRole);
   } else if (state.activeTab === "reports") {
     viewRoot.innerHTML = renderReportsTab(state, summaries, activeRole);
+  } else if (state.activeTab === "sheets") {
+    viewRoot.innerHTML = renderGoogleSheetsTab(state, activeRole);
   } else if (state.activeTab === "ai_ops") {
     viewRoot.innerHTML = renderAiOpsTab(state, summaries, kpis, readWebAiConnectionConfig());
   } else if (state.activeTab === "team") {
@@ -5660,6 +5751,42 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
     };
   });
 
+  const archFromEl = document.getElementById("daily-archive-date-from");
+  if (archFromEl) {
+    archFromEl.onchange = () => { state.dailyArchiveDateFrom = archFromEl.value || ""; render(); };
+  }
+  const archToEl = document.getElementById("daily-archive-date-to");
+  if (archToEl) {
+    archToEl.onchange = () => { state.dailyArchiveDateTo = archToEl.value || ""; render(); };
+  }
+  const archSearchEl = document.getElementById("daily-archive-search");
+  if (archSearchEl) {
+    archSearchEl.oninput = () => {
+      state.dailyArchiveSearch = archSearchEl.value || "";
+      render();
+      const ref = document.getElementById("daily-archive-search");
+      if (ref) { ref.focus(); ref.setSelectionRange(ref.value.length, ref.value.length); }
+    };
+  }
+  const archAllTimeBtn = document.getElementById("daily-archive-all-time-btn");
+  if (archAllTimeBtn) {
+    archAllTimeBtn.onclick = () => {
+      state.dailyArchiveDateFrom = "";
+      state.dailyArchiveDateTo = "";
+      state.dailyArchiveSearch = "";
+      render();
+    };
+  }
+  const archClearBtn = document.getElementById("daily-archive-clear-dates-btn");
+  if (archClearBtn) {
+    archClearBtn.onclick = () => {
+      state.dailyArchiveDateFrom = "";
+      state.dailyArchiveDateTo = "";
+      state.dailyArchiveSearch = "";
+      render();
+    };
+  }
+
   viewRoot.querySelectorAll("[data-daily-dispatch-sku]").forEach((btn) => {
     btn.onclick = () => {
       const target = btn.dataset.dailyDispatchSku;
@@ -6267,6 +6394,26 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
       state.reportStartDate = t;
       state.reportEndDate = t;
       render();
+    };
+  }
+
+  const repAllTime = document.getElementById("report-all-time-btn");
+  if (repAllTime) {
+    repAllTime.onclick = () => {
+      const earliest = getEarliestRecordDate({
+        batches: state.batches,
+        dispatches: state.dispatches,
+        orders: state.orders,
+        schedules: state.schedules,
+        reprocessItems: state.reprocessItems,
+        savedDailyLogs: state.savedDailyLogs,
+        localDailyLogs: state.localDailyLogs,
+        breadcrumbs: state.breadcrumbs
+      });
+      state.reportStartDate = earliest;
+      state.reportEndDate = todayIsoDate();
+      render();
+      showToast(`Report timeline expanded to All Time (${earliest} to today).`);
     };
   }
 
@@ -6910,10 +7057,274 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
     };
   });
 
+  // Google Sheets integration actions
+  const gsNewTitleEl = document.getElementById("gs-new-title-input");
+  if (gsNewTitleEl) {
+    gsNewTitleEl.oninput = () => { state.googleSheets.newSheetTitle = gsNewTitleEl.value; };
+  }
+  const gsLinkInputEl = document.getElementById("gs-link-input");
+  if (gsLinkInputEl) {
+    gsLinkInputEl.oninput = () => { state.googleSheets.linkInput = gsLinkInputEl.value; };
+  }
+
+  const gsConnectBtn = document.getElementById("gs-connect-btn");
+  if (gsConnectBtn) {
+    gsConnectBtn.onclick = async () => {
+      state.googleSheets.busy = true;
+      state.googleSheets.error = "";
+      render();
+      try {
+        const provider = new GoogleAuthProvider();
+        for (const scope of GOOGLE_SHEETS_SCOPES) provider.addScope(scope);
+        const params = { prompt: "consent" };
+        if (state.user?.email) params.login_hint = state.user.email;
+        provider.setCustomParameters(params);
+        const result = auth.currentUser
+          ? await reauthenticateWithPopup(auth.currentUser, provider)
+          : await signInWithPopup(auth, provider);
+        const credential = GoogleAuthProvider.credentialFromResult(result);
+        const token = credential?.accessToken || "";
+        if (!token) throw new Error("Google did not return an OAuth access token. Please allow Sheets & Drive permissions.");
+        state.googleSheets.accessToken = token;
+        state.googleSheets.error = "";
+        showToast("Connected to Google Sheets.");
+      } catch (err) {
+        const msg = err?.code === "auth/popup-closed-by-user"
+          ? "Google Sheets connection popup was closed."
+          : err?.message || "Failed to connect Google Sheets.";
+        state.googleSheets.error = msg;
+        showToast(msg);
+      } finally {
+        state.googleSheets.busy = false;
+        render();
+      }
+    };
+  }
+
+  const gsDisconnectBtn = document.getElementById("gs-disconnect-btn");
+  if (gsDisconnectBtn) {
+    gsDisconnectBtn.onclick = () => {
+      state.googleSheets.accessToken = "";
+      state.googleSheets.driveSheets = [];
+      state.googleSheets.error = "";
+      showToast("Disconnected Google Sheets session.");
+      render();
+    };
+  }
+
+  const gsListDriveBtn = document.getElementById("gs-list-drive-btn");
+  if (gsListDriveBtn) {
+    gsListDriveBtn.onclick = async () => {
+      state.googleSheets.busy = true;
+      state.googleSheets.error = "";
+      render();
+      try {
+        state.googleSheets.driveSheets = await listDriveSpreadsheets(state.googleSheets.accessToken);
+        if (!state.googleSheets.driveSheets.length) {
+          showToast("No existing Drive spreadsheets accessible yet — create a new one on the left.");
+        }
+      } catch (err) {
+        state.googleSheets.error = err?.message || "Failed to list Google Drive spreadsheets.";
+        if (err?.status === 401) state.googleSheets.accessToken = "";
+      } finally {
+        state.googleSheets.busy = false;
+        render();
+      }
+    };
+  }
+
+  viewRoot.querySelectorAll("[data-gs-pick-sheet]").forEach((btn) => {
+    btn.onclick = () => {
+      const id = btn.dataset.gsPickSheet || "";
+      const title = btn.dataset.gsPickTitle || "";
+      state.googleSheets.spreadsheetId = id;
+      state.googleSheets.spreadsheetTitle = title;
+      state.googleSheets.spreadsheetUrl = buildGoogleSpreadsheetUrl(id);
+      state.googleSheets.linkInput = state.googleSheets.spreadsheetUrl;
+      state.googleSheets.error = "";
+      writeGoogleSheetsMeta(ownerId, state.googleSheets);
+      showToast(`Linked spreadsheet: ${title || id}`);
+      render();
+    };
+  });
+
+  const gsLinkBtn = document.getElementById("gs-link-btn");
+  if (gsLinkBtn) {
+    gsLinkBtn.onclick = async () => {
+      const raw = document.getElementById("gs-link-input")?.value || state.googleSheets.linkInput || "";
+      const id = parseGoogleSpreadsheetId(raw);
+      if (!id) {
+        state.googleSheets.error = "Paste a valid Google Sheets URL (https://docs.google.com/spreadsheets/d/...) or spreadsheet ID.";
+        render();
+        return;
+      }
+      state.googleSheets.busy = true;
+      state.googleSheets.error = "";
+      render();
+      try {
+        const meta = await getGoogleSpreadsheetMeta(state.googleSheets.accessToken, id);
+        state.googleSheets.spreadsheetId = meta.spreadsheetId;
+        state.googleSheets.spreadsheetTitle = meta.title;
+        state.googleSheets.spreadsheetUrl = meta.url;
+        state.googleSheets.linkInput = meta.url;
+        writeGoogleSheetsMeta(ownerId, state.googleSheets);
+        showToast(`Linked spreadsheet: ${meta.title}`);
+      } catch (err) {
+        state.googleSheets.error = err?.message || "Failed to link Google Spreadsheet.";
+        if (err?.status === 401) state.googleSheets.accessToken = "";
+      } finally {
+        state.googleSheets.busy = false;
+        render();
+      }
+    };
+  }
+
+  const gsUnlinkBtn = document.getElementById("gs-unlink-btn");
+  if (gsUnlinkBtn) {
+    gsUnlinkBtn.onclick = () => {
+      state.googleSheets.spreadsheetId = "";
+      state.googleSheets.spreadsheetTitle = "";
+      state.googleSheets.spreadsheetUrl = "";
+      state.googleSheets.linkInput = "";
+      state.googleSheets.lastSyncSummary = "";
+      state.googleSheets.lastSyncedAt = "";
+      writeGoogleSheetsMeta(ownerId, state.googleSheets);
+      showToast("Unlinked Google Spreadsheet from this workspace.");
+      render();
+    };
+  }
+
+  viewRoot.querySelectorAll("[data-gs-toggle-module]").forEach((btn) => {
+    btn.onclick = () => {
+      const key = btn.dataset.gsToggleModule;
+      const cur = new Set(state.googleSheets.selectedModules || []);
+      if (cur.has(key)) cur.delete(key);
+      else cur.add(key);
+      state.googleSheets.selectedModules = GOOGLE_SHEETS_MODULES.map((m) => m.key).filter((k) => cur.has(k));
+      writeGoogleSheetsMeta(ownerId, state.googleSheets);
+      render();
+    };
+  });
+
+  const gsSelectAllBtn = document.getElementById("gs-select-all-btn");
+  if (gsSelectAllBtn) {
+    gsSelectAllBtn.onclick = () => {
+      state.googleSheets.selectedModules = [...DEFAULT_GOOGLE_SHEETS_MODULES];
+      writeGoogleSheetsMeta(ownerId, state.googleSheets);
+      render();
+    };
+  }
+
+  const gsClearModsBtn = document.getElementById("gs-clear-modules-btn");
+  if (gsClearModsBtn) {
+    gsClearModsBtn.onclick = () => {
+      state.googleSheets.selectedModules = [];
+      writeGoogleSheetsMeta(ownerId, state.googleSheets);
+      render();
+    };
+  }
+
+  const runSheetsSync = async (targetSpreadsheetId, targetTitle = "") => {
+    const selected = state.googleSheets.selectedModules || [];
+    if (!selected.length) throw new Error("Select at least one data tab to sync.");
+    const tabsData = buildGoogleSheetTabsData(state, summaries, kpis, selected);
+    const res = await syncWorkspaceToGoogleSheet({
+      accessToken: state.googleSheets.accessToken,
+      spreadsheetId: targetSpreadsheetId,
+      tabsData
+    });
+    state.googleSheets.spreadsheetId = res.spreadsheetId;
+    state.googleSheets.spreadsheetTitle = targetTitle || res.spreadsheetTitle;
+    state.googleSheets.spreadsheetUrl = res.spreadsheetUrl;
+    state.googleSheets.linkInput = res.spreadsheetUrl;
+    state.googleSheets.lastSyncedAt = res.syncedAt;
+    state.googleSheets.lastSyncSummary = `Synced ${res.syncedTabs} tabs (${res.totalRows.toLocaleString()} total rows) to "${state.googleSheets.spreadsheetTitle}" at ${new Date(res.syncedAt).toLocaleTimeString()}.`;
+    writeGoogleSheetsMeta(ownerId, state.googleSheets);
+    logBreadcrumb({
+      category: "Reports",
+      action: "Synced to Google Sheets",
+      details: `${state.googleSheets.spreadsheetTitle} (${res.syncedTabs} tabs, ${res.totalRows} rows)`,
+      entityRef: res.spreadsheetId,
+      severity: "Success"
+    });
+    showToast(`Synced ${res.totalRows.toLocaleString()} rows across ${res.syncedTabs} tabs to Google Sheets.`);
+  };
+
+  const gsCreateBtn = document.getElementById("gs-create-sheet-btn");
+  if (gsCreateBtn) {
+    gsCreateBtn.onclick = async () => {
+      const title = (document.getElementById("gs-new-title-input")?.value || state.googleSheets.newSheetTitle || "10K Agri Ops - Plant Sync").trim();
+      const selected = state.googleSheets.selectedModules?.length
+        ? state.googleSheets.selectedModules
+        : [...DEFAULT_GOOGLE_SHEETS_MODULES];
+      state.googleSheets.newSheetTitle = title;
+      state.googleSheets.selectedModules = selected;
+      state.googleSheets.busy = true;
+      state.googleSheets.error = "";
+      render();
+      try {
+        const sheetNames = GOOGLE_SHEETS_MODULES.filter((m) => selected.includes(m.key)).map((m) => m.sheetName);
+        const created = await createGoogleSpreadsheet(state.googleSheets.accessToken, title, sheetNames);
+        await runSheetsSync(created.spreadsheetId, created.title);
+      } catch (err) {
+        state.googleSheets.error = err?.message || "Failed to create Google Spreadsheet.";
+        if (err?.status === 401) state.googleSheets.accessToken = "";
+      } finally {
+        state.googleSheets.busy = false;
+        render();
+      }
+    };
+  }
+
+  const gsSyncBtn = document.getElementById("gs-sync-now-btn");
+  if (gsSyncBtn) {
+    gsSyncBtn.onclick = async () => {
+      state.googleSheets.busy = true;
+      state.googleSheets.error = "";
+      render();
+      try {
+        await runSheetsSync(state.googleSheets.spreadsheetId, state.googleSheets.spreadsheetTitle);
+      } catch (err) {
+        state.googleSheets.error = err?.message || "Failed to sync to Google Sheets.";
+        if (err?.status === 401) state.googleSheets.accessToken = "";
+      } finally {
+        state.googleSheets.busy = false;
+        render();
+      }
+    };
+  }
+
   // History actions
   viewRoot.querySelectorAll("[data-history-cat]").forEach((btn) => {
     btn.onclick = () => { state.historyCategoryFilter = btn.dataset.historyCat; render(); };
   });
+
+  const histFromEl = document.getElementById("history-date-from");
+  if (histFromEl) {
+    histFromEl.onchange = () => { state.historyDateFrom = histFromEl.value || ""; render(); };
+  }
+  const histToEl = document.getElementById("history-date-to");
+  if (histToEl) {
+    histToEl.onchange = () => { state.historyDateTo = histToEl.value || ""; render(); };
+  }
+  const histAllTimeBtn = document.getElementById("history-all-time-btn");
+  if (histAllTimeBtn) {
+    histAllTimeBtn.onclick = () => {
+      state.historyDateFrom = "";
+      state.historyDateTo = "";
+      state.historyCategoryFilter = "ALL";
+      state.searchText = "";
+      render();
+    };
+  }
+  const histClearDatesBtn = document.getElementById("history-clear-dates-btn");
+  if (histClearDatesBtn) {
+    histClearDatesBtn.onclick = () => {
+      state.historyDateFrom = "";
+      state.historyDateTo = "";
+      render();
+    };
+  }
 
   viewRoot.querySelectorAll("[data-delete-breadcrumb]").forEach((btn) => {
     btn.onclick = async () => {
@@ -6990,6 +7401,8 @@ document.getElementById("google-signin-btn").onclick = async () => {
 };
 
 document.getElementById("signout-btn").onclick = async () => {
+  state.googleSheets.accessToken = "";
+  state.googleSheets.driveSheets = [];
   clearWorkspaceListeners();
   if (state.unsubInvites) state.unsubInvites();
   await signOut(auth);

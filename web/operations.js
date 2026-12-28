@@ -5872,6 +5872,11 @@ export function buildResetViewStateDefaults({ today = todayIsoDate() } = {}) {
     bomBatchScaleKg: null,
     reprocessFilter: "ALL",
     historyCategoryFilter: "ALL",
+    historyDateFrom: "",
+    historyDateTo: "",
+    dailyArchiveDateFrom: "",
+    dailyArchiveDateTo: "",
+    dailyArchiveSearch: "",
     dailyActivityOnly: false,
     reportStartDate: today,
     reportEndDate: today,
@@ -6180,5 +6185,149 @@ export function buildBomProductionCsvRows(summary) {
     ]);
   }
   return rows;
+}
+
+export function getEarliestRecordDate({
+  batches = [],
+  dispatches = [],
+  orders = [],
+  schedules = [],
+  reprocessItems = [],
+  savedDailyLogs = [],
+  localDailyLogs = [],
+  breadcrumbs = [],
+  todayIso = todayIsoDate()
+} = {}) {
+  let earliest = isValidIsoDateStr(todayIso) ? todayIso : todayIsoDate();
+  const consider = (raw) => {
+    const clean = String(raw || "").trim().slice(0, 10);
+    if (isValidIsoDateStr(clean) && clean < earliest) earliest = clean;
+  };
+  for (const b of batches) {
+    consider(b?.date);
+    consider(timestampToIsoDate(b?.createdAt));
+    consider(timestampToIsoDate(b?.updatedAt));
+  }
+  for (const d of dispatches) {
+    consider(d?.date);
+    consider(timestampToIsoDate(d?.createdAt));
+    consider(timestampToIsoDate(d?.updatedAt));
+  }
+  for (const o of orders) {
+    consider(o?.orderDate);
+    consider(o?.dueDate);
+    consider(timestampToIsoDate(o?.createdAt));
+    consider(timestampToIsoDate(o?.updatedAt));
+  }
+  for (const sc of schedules) {
+    consider(sc?.scheduledDate);
+    consider(timestampToIsoDate(sc?.createdAt));
+  }
+  for (const r of reprocessItems) {
+    consider(r?.returnedDate);
+    consider(r?.reprocessedDate);
+  }
+  for (const dl of savedDailyLogs) consider(dl?.date);
+  for (const dl of localDailyLogs) consider(dl?.date);
+  for (const bc of breadcrumbs) {
+    consider(bc?.dateStr);
+    if (bc?.timestampMillis) consider(timestampToIsoDate(Number(bc.timestampMillis)));
+  }
+  return earliest;
+}
+
+export function filterHistoryBreadcrumbs(
+  breadcrumbs = [],
+  { searchText = "", categoryFilter = "ALL", dateFrom = "", dateTo = "" } = {}
+) {
+  const q = String(searchText || "").trim().toLowerCase();
+  const cat = String(categoryFilter || "ALL");
+  const from = isValidIsoDateStr(dateFrom) ? dateFrom : "";
+  const to = isValidIsoDateStr(dateTo) ? dateTo : "";
+  return (Array.isArray(breadcrumbs) ? breadcrumbs : [])
+    .filter((b) => {
+      if (!b) return false;
+      const matchesCat = cat === "ALL" || b.category === cat;
+      if (!matchesCat) return false;
+      const dateStr = String(b.dateStr || "").trim().slice(0, 10);
+      if (from && (!dateStr || dateStr < from)) return false;
+      if (to && (!dateStr || dateStr > to)) return false;
+      if (!q) return true;
+      return (
+        String(b.action || "").toLowerCase().includes(q) ||
+        String(b.details || "").toLowerCase().includes(q) ||
+        String(b.category || "").toLowerCase().includes(q) ||
+        dateStr.includes(q) ||
+        String(b.entityRef || "").toLowerCase().includes(q)
+      );
+    })
+    .sort((a, b) => Number(b.timestampMillis || 0) - Number(a.timestampMillis || 0));
+}
+
+export function filterArchivedDailyLogs(
+  mergedArchive = [],
+  { searchText = "", dateFrom = "", dateTo = "" } = {}
+) {
+  const q = String(searchText || "").trim().toLowerCase();
+  const from = isValidIsoDateStr(dateFrom) ? dateFrom : "";
+  const to = isValidIsoDateStr(dateTo) ? dateTo : "";
+  return (Array.isArray(mergedArchive) ? mergedArchive : [])
+    .filter((rec) => {
+      if (!rec?.date) return false;
+      const dateStr = String(rec.date).trim().slice(0, 10);
+      if (from && dateStr < from) return false;
+      if (to && dateStr > to) return false;
+      if (!q) return true;
+      return (
+        dateStr.includes(q) ||
+        String(rec.saveMode || "").toLowerCase().includes(q) ||
+        String(rec.savedByEmail || "").toLowerCase().includes(q)
+      );
+    })
+    .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+}
+
+export const GOOGLE_SHEETS_SCOPES = [
+  "https://www.googleapis.com/auth/spreadsheets",
+  "https://www.googleapis.com/auth/drive.file"
+];
+
+export const GOOGLE_SHEETS_MODULES = [
+  { key: "summary", label: "Summary & KPIs", sheetName: "Summary" },
+  { key: "skus", label: "Finished Goods", sheetName: "Finished Goods" },
+  { key: "orders", label: "Orders", sheetName: "Orders" },
+  { key: "dispatches", label: "Dispatched", sheetName: "Dispatched" },
+  { key: "schedules", label: "Schedule", sheetName: "Schedule" },
+  { key: "batches", label: "Production Batches", sheetName: "Production Batches" },
+  { key: "materials", label: "Raw Materials", sheetName: "Raw Materials" },
+  { key: "boms", label: "Feed BOM", sheetName: "Feed BOM" },
+  { key: "reprocess", label: "Reprocess", sheetName: "Reprocess" },
+  { key: "customers", label: "Customers", sheetName: "Customers" },
+  { key: "daily_logs", label: "Daily Log Archive (All)", sheetName: "Daily Log Archive" },
+  { key: "history", label: "Full History / Audit (All)", sheetName: "History Audit" }
+];
+
+export const DEFAULT_GOOGLE_SHEETS_MODULES = GOOGLE_SHEETS_MODULES.map((m) => m.key);
+
+export function parseGoogleSpreadsheetId(input) {
+  const raw = String(input || "").trim();
+  if (!raw) return "";
+  const urlMatch = raw.match(/^https:\/\/docs\.google\.com\/spreadsheets\/d\/([a-zA-Z0-9_-]{15,120})(?:[/?#]|$)/i);
+  if (urlMatch) return urlMatch[1];
+  if (/^[a-zA-Z0-9_-]{15,120}$/.test(raw)) return raw;
+  return "";
+}
+
+export function buildGoogleSpreadsheetUrl(spreadsheetId) {
+  const id = parseGoogleSpreadsheetId(spreadsheetId);
+  if (!id) return "";
+  return `https://docs.google.com/spreadsheets/d/${encodeURIComponent(id)}/edit`;
+}
+
+export function sanitizeSpreadsheetCell(value) {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "number") return Number.isFinite(value) ? Number(value.toFixed(4)) : "";
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  return String(value);
 }
 

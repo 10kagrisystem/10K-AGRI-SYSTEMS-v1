@@ -1,6 +1,7 @@
 import {
   FIRESTORE_DATABASE_ID,
   FIRESTORE_PROJECT_ID,
+  GOOGLE_SHEETS_MODULES,
   PLANT_SECTIONS,
   REPORT_SECTION_OPTIONS,
   SNAPSHOT_ALL_BRANCH_KEY,
@@ -8,6 +9,7 @@ import {
   WORKSPACE_ROLE_OPTIONS,
   availableSummarySections,
   buildBomProductionSummary,
+  buildGoogleSpreadsheetUrl,
   buildMultiTabBranchSnapshotPayload,
   buildPlantReport,
   buildWorkspaceInviteCode,
@@ -19,11 +21,14 @@ import {
   effectiveDispatchWeightKg,
   extractBomProductionMeta,
   extractPlantFromWorkspaceName,
+  filterArchivedDailyLogs,
+  filterHistoryBreadcrumbs,
   findMatchingBomForProduct,
   formatBags,
   formatKg,
   formatPlantWorkspaceName,
   getBomTypeMeta,
+  getEarliestRecordDate,
   getIngredientKindMeta,
   getMaterialSectorBadgeMeta,
   getSnapshotBranchKeys,
@@ -44,7 +49,7 @@ import {
   summarizeSelectedOrders,
   summarizeSelectedSkus,
   todayIsoDate
-} from "./operations.js?v=20261227b";
+} from "./operations.js?v=20261228a";
 
 function buildProductSectionMap(skus = []) {
   const map = new Map();
@@ -2135,6 +2140,7 @@ export function renderReportsTab(state, summaries, activeRole) {
           <button id="report-send-email-btn" class="btn btn-email btn-sm">Send via Email</button>
           <button id="report-download-csv-btn" class="btn btn-sm">Download CSV</button>
           <button id="report-download-xls-btn" class="btn btn-sm">Download Excel (.xls)</button>
+          <button type="button" class="btn btn-sm" data-goto-tab="sheets">Google Sheets</button>
           <button id="report-print-pdf-btn" class="btn btn-primary btn-sm">Print / Save PDF</button>
           <button id="report-copy-messenger-btn" class="btn btn-sm">Copy Summary</button>
         </div>
@@ -2157,6 +2163,7 @@ export function renderReportsTab(state, summaries, activeRole) {
           </select>
         </div>
         <button id="report-today-btn" type="button" class="btn btn-sm">Today Only</button>
+        <button id="report-all-time-btn" type="button" class="btn btn-sm">All Time</button>
         <button id="reports-reset-filters-btn" type="button" class="btn btn-sm">Reset Filters</button>
       </div>
 
@@ -2379,6 +2386,7 @@ export function renderDailyLogTab(state, activeRole) {
         <button id="daily-send-email-btn" class="btn btn-email btn-sm">Email Log</button>
         <button id="daily-export-csv-btn" class="btn btn-sm">CSV</button>
         <button id="daily-export-xls-btn" class="btn btn-sm">Excel</button>
+        <button type="button" class="btn btn-sm" data-goto-tab="sheets">Google Sheets</button>
         <button id="daily-print-pdf-btn" class="btn btn-sm">Print / PDF</button>
       </div>
     </div>
@@ -2522,19 +2530,44 @@ export function renderDailyLogTab(state, activeRole) {
         : ""
     }
 
+    ${(() => {
+      const filteredArchive = filterArchivedDailyLogs(mergedArchive, {
+        searchText: state.dailyArchiveSearch || "",
+        dateFrom: state.dailyArchiveDateFrom || "",
+        dateTo: state.dailyArchiveDateTo || ""
+      });
+      const hasArchFilter = Boolean(
+        state.dailyArchiveSearch || state.dailyArchiveDateFrom || state.dailyArchiveDateTo
+      );
+      return `
     <div class="card" style="display:grid; gap:10px;">
       <div class="section-head" style="margin-bottom:0;">
-        <h3>Saved Daily Record Archive (${mergedArchive.length})</h3>
-        <span style="font-size:12px; color:var(--muted);">Stored automatically in Firestore <code>daily_logs</code> &amp; browser storage</span>
+        <div>
+          <h3>Saved Daily Record Archive (${filteredArchive.length}${hasArchFilter ? ` of ${mergedArchive.length}` : ""})</h3>
+          <span style="font-size:12px; color:var(--muted);">Full unlimited timeline stored in Firestore <code>daily_logs</code> &amp; browser storage</span>
+        </div>
+        <span class="pill pill-healthy">All Time Enabled</span>
+      </div>
+      <div class="sim-bar no-print">
+        <div class="sim-group">
+          <label>From:</label>
+          <input id="daily-archive-date-from" type="date" value="${escapeHtml(state.dailyArchiveDateFrom || "")}" />
+        </div>
+        <div class="sim-group">
+          <label>To:</label>
+          <input id="daily-archive-date-to" type="date" value="${escapeHtml(state.dailyArchiveDateTo || "")}" />
+        </div>
+        <input id="daily-archive-search" class="search-input" style="min-width:170px;" placeholder="Filter date, email, mode..." value="${escapeHtml(state.dailyArchiveSearch || "")}" />
+        <button id="daily-archive-all-time-btn" type="button" class="btn btn-sm">All Time</button>
+        ${hasArchFilter ? `<button id="daily-archive-clear-dates-btn" type="button" class="btn btn-sm">Clear Filter</button>` : ""}
       </div>
       <div class="table-wrap">
         <table>
           <thead><tr><th>Date</th><th>Closing Stock</th><th>Produced</th><th>Dispatched</th><th>Open Orders</th><th>Mode &amp; Time</th><th>Saved By</th><th>Actions</th></tr></thead>
           <tbody>
             ${
-              mergedArchive.length
-                ? mergedArchive
-                    .slice(0, 30)
+              filteredArchive.length
+                ? filteredArchive
                     .map(
                       (rec) => `<tr>
                         <td><strong>${escapeHtml(rec.date)}</strong>${rec.date === activeDay ? ' <span class="pill pill-healthy">Viewing</span>' : ""}</td>
@@ -2548,12 +2581,13 @@ export function renderDailyLogTab(state, activeRole) {
                       </tr>`
                     )
                     .join("")
-                : `<tr><td colspan="8" class="empty-state">No archived daily snapshots yet — an automatic snapshot saves as soon as workspace data loads.</td></tr>`
+                : `<tr><td colspan="8" class="empty-state">${hasArchFilter ? "No archived daily snapshots match your date/search filter." : "No archived daily snapshots yet — an automatic snapshot saves as soon as workspace data loads."}</td></tr>`
             }
           </tbody>
         </table>
       </div>
-    </div>
+    </div>`;
+    })()}
   `;
 }
 
@@ -3304,25 +3338,50 @@ export function renderTeamTab(state, activeRole, {
 }
 
 export function renderHistoryTab(state, activeRole) {
-  const q = state.searchText.toLowerCase();
-  const rows = state.breadcrumbs.filter((b) => {
-    const matchesSearch =
-      !q ||
-      (b.action || "").toLowerCase().includes(q) ||
-      (b.details || "").toLowerCase().includes(q) ||
-      (b.category || "").toLowerCase().includes(q);
-    const matchesCat = state.historyCategoryFilter === "ALL" || b.category === state.historyCategoryFilter;
-    return matchesSearch && matchesCat;
+  const rows = filterHistoryBreadcrumbs(state.breadcrumbs || [], {
+    searchText: state.searchText || "",
+    categoryFilter: state.historyCategoryFilter || "ALL",
+    dateFrom: state.historyDateFrom || "",
+    dateTo: state.historyDateTo || ""
   });
+  const totalCount = (state.breadcrumbs || []).length;
+  const earliest = getEarliestRecordDate({
+    batches: state.batches,
+    dispatches: state.dispatches,
+    orders: state.orders,
+    schedules: state.schedules,
+    reprocessItems: state.reprocessItems,
+    savedDailyLogs: state.savedDailyLogs,
+    localDailyLogs: state.localDailyLogs,
+    breadcrumbs: state.breadcrumbs
+  });
+  const hasDateFilter = Boolean(state.historyDateFrom || state.historyDateTo);
 
   return `
     <div class="card" style="display:grid; gap:12px;">
       <div class="section-head" style="margin-bottom:0;">
-        <h3>Activity &amp; Audit History (${rows.length})</h3>
-        <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <input id="tab-search" class="search-input" placeholder="Search action or details..." value="${escapeHtml(state.searchText)}" />
-          ${activeRole.canResetWorkspace && state.breadcrumbs.length ? `<button id="clear-history-btn" class="btn btn-danger btn-sm">Clear All History</button>` : ""}
+        <div>
+          <h3>Activity &amp; Audit History (${rows.length}${rows.length !== totalCount ? ` of ${totalCount}` : ""})</h3>
+          <div style="font-size:12px; color:var(--muted);">Full unlimited timeline backtracking — earliest recorded date: <strong>${escapeHtml(earliest)}</strong></div>
         </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <input id="tab-search" class="search-input" placeholder="Search action, details, date..." value="${escapeHtml(state.searchText)}" />
+          <button type="button" class="btn btn-sm" data-goto-tab="sheets">Sync to Google Sheets</button>
+          ${activeRole.canResetWorkspace && totalCount ? `<button id="clear-history-btn" class="btn btn-danger btn-sm">Clear All History</button>` : ""}
+        </div>
+      </div>
+
+      <div class="sim-bar no-print">
+        <div class="sim-group">
+          <label>From:</label>
+          <input id="history-date-from" type="date" value="${escapeHtml(state.historyDateFrom || "")}" />
+        </div>
+        <div class="sim-group">
+          <label>To:</label>
+          <input id="history-date-to" type="date" value="${escapeHtml(state.historyDateTo || "")}" />
+        </div>
+        <button id="history-all-time-btn" type="button" class="btn btn-sm">All Time (${escapeHtml(earliest)} → Today)</button>
+        ${hasDateFilter ? `<button id="history-clear-dates-btn" type="button" class="btn btn-sm">Clear Dates</button>` : ""}
       </div>
 
       <div class="chip-row no-print">
@@ -3341,10 +3400,9 @@ export function renderHistoryTab(state, activeRole) {
             ${
               rows.length
                 ? rows
-                    .slice(0, 100)
                     .map(
                       (b) => `<tr>
-                        <td>${escapeHtml(b.dateStr)} ${escapeHtml(b.timeLabel)}</td>
+                        <td style="white-space:nowrap;">${escapeHtml(b.dateStr)} ${escapeHtml(b.timeLabel)}</td>
                         <td>${escapeHtml(b.category)}</td>
                         <td><strong>${escapeHtml(b.action)}</strong></td>
                         <td>${escapeHtml(b.details)}</td>
@@ -3353,7 +3411,7 @@ export function renderHistoryTab(state, activeRole) {
                       </tr>`
                     )
                     .join("")
-                : `<tr><td colspan="6" class="empty-state">No activity history entries found.</td></tr>`
+                : `<tr><td colspan="6" class="empty-state">No activity history entries found for this filter.</td></tr>`
             }
           </tbody>
         </table>
@@ -3361,3 +3419,154 @@ export function renderHistoryTab(state, activeRole) {
     </div>
   `;
 }
+
+export function renderGoogleSheetsTab(state) {
+  const gs = state.googleSheets || {};
+  const isConnected = Boolean(gs.accessToken);
+  const isBusy = Boolean(gs.busy);
+  const selectedModules = Array.isArray(gs.selectedModules) ? gs.selectedModules : [];
+  const linkedId = gs.spreadsheetId || "";
+  const linkedUrl = buildGoogleSpreadsheetUrl(linkedId) || gs.spreadsheetUrl || "";
+  const driveSheets = Array.isArray(gs.driveSheets) ? gs.driveSheets : [];
+  const defaultTitle = gs.newSheetTitle || `10K Agri Ops - Plant Sync`;
+
+  const moduleCounts = {
+    summary: 1,
+    skus: (state.skus || []).length,
+    orders: (state.orders || []).length,
+    dispatches: (state.dispatches || []).length,
+    schedules: (state.schedules || []).length,
+    batches: (state.batches || []).length,
+    materials: (state.rawMaterials || []).length,
+    boms: (state.boms || []).length,
+    reprocess: (state.reprocessItems || []).length,
+    customers: (state.customers || []).length,
+    daily_logs: (() => {
+      const dates = new Set((state.savedDailyLogs || []).map((d) => d?.date).filter(Boolean));
+      for (const l of state.localDailyLogs || []) if (l?.date) dates.add(l.date);
+      dates.add(todayIsoDate());
+      return dates.size;
+    })(),
+    history: (state.breadcrumbs || []).length
+  };
+
+  const statusBadge = isConnected
+    ? `<span class="pill pill-healthy">Connected</span>`
+    : `<span class="pill pill-warn">Not Connected</span>`;
+
+  return `
+    <div class="card" style="display:grid; gap:14px;">
+      <div class="section-head" style="margin-bottom:0;">
+        <div>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <h3>Google Spreadsheet Integration</h3>
+            ${statusBadge}
+          </div>
+          <div style="font-size:12px; color:var(--muted);">
+            Connect your Google account to create, link, and sync all workspace modules — including unlimited Daily Log archives and full History records.
+          </div>
+        </div>
+        <div class="action-cell">
+          <button id="gs-connect-btn" type="button" class="btn btn-primary btn-sm" ${isBusy ? "disabled" : ""}>
+            ${isConnected ? "Reconnect Google Sheets" : "Connect Google Sheets"}
+          </button>
+          ${isConnected ? `<button id="gs-disconnect-btn" type="button" class="btn btn-sm" ${isBusy ? "disabled" : ""}>Disconnect</button>` : ""}
+        </div>
+      </div>
+
+      ${gs.error ? `<div class="banner banner-critical"><div><strong>Google Sheets Error:</strong> ${escapeHtml(gs.error)}</div></div>` : ""}
+      ${
+        gs.lastSyncSummary
+          ? `<div class="banner" style="background:#eef8f2; border-color:#bde2cc;">
+              <div>
+                <strong>Last Sync Complete</strong>
+                <div style="font-size:12px; color:#2b4739;">${escapeHtml(gs.lastSyncSummary)}</div>
+              </div>
+              ${linkedUrl ? `<a class="btn btn-sm" href="${escapeHtml(linkedUrl)}" target="_blank" rel="noopener noreferrer">Open Spreadsheet ↗</a>` : ""}
+            </div>`
+          : ""
+      }
+
+      <div style="font-size:12px; color:var(--muted); background:var(--surface-alt, #f6f9f7); border:1px solid var(--border, #dce6e0); border-radius:10px; padding:10px 12px;">
+        <strong>Security &amp; Privacy:</strong> Your Google access token stays only in this tab's memory (never saved to local storage or the database). Only the linked spreadsheet name/ID is remembered per workspace. Sync writes raw values to prevent spreadsheet formula injection.
+      </div>
+    </div>
+
+    <div class="two-col" style="margin-top:14px;">
+      <div class="card" style="display:grid; gap:10px;">
+        <h3 style="margin:0;">1. Create a New Spreadsheet</h3>
+        <div style="font-size:12px; color:var(--muted);">Creates a formatted Google Spreadsheet with a dedicated tab for each selected module.</div>
+        <label style="font-size:12px; font-weight:700;">Spreadsheet Title</label>
+        <input id="gs-new-title-input" class="search-input" style="width:100%;" placeholder="10K Agri Ops - Plant Sync" value="${escapeHtml(defaultTitle)}" />
+        <button id="gs-create-sheet-btn" type="button" class="btn btn-primary" ${!isConnected || isBusy ? "disabled" : ""}>
+          ${isBusy ? "Working..." : "Create & Sync New Google Sheet"}
+        </button>
+      </div>
+
+      <div class="card" style="display:grid; gap:10px;">
+        <h3 style="margin:0;">2. Link an Existing Spreadsheet</h3>
+        <div style="font-size:12px; color:var(--muted);">Paste a Google Sheets URL or spreadsheet ID that your account has edit access to.</div>
+        <label style="font-size:12px; font-weight:700;">Spreadsheet URL or ID</label>
+        <input id="gs-link-input" class="search-input" style="width:100%;" placeholder="https://docs.google.com/spreadsheets/d/..." value="${escapeHtml(gs.linkInput || linkedUrl)}" />
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button id="gs-link-btn" type="button" class="btn btn-primary btn-sm" ${!isConnected || isBusy ? "disabled" : ""}>Link Spreadsheet</button>
+          <button id="gs-list-drive-btn" type="button" class="btn btn-sm" ${!isConnected || isBusy ? "disabled" : ""}>Load My Drive Sheets</button>
+          ${linkedId ? `<button id="gs-unlink-btn" type="button" class="btn btn-danger btn-sm" ${isBusy ? "disabled" : ""}>Unlink</button>` : ""}
+        </div>
+        ${
+          driveSheets.length
+            ? `<div style="display:grid; gap:6px; margin-top:4px; max-height:180px; overflow:auto;">
+                ${driveSheets
+                  .map(
+                    (f) => `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 8px; border:1px solid var(--border, #dce6e0); border-radius:8px;">
+                      <div style="min-width:0;">
+                        <div style="font-size:12px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(f.title)}</div>
+                        <div style="font-size:11px; color:var(--muted);">${escapeHtml(f.modifiedTime ? f.modifiedTime.slice(0, 10) : "")}</div>
+                      </div>
+                      <button type="button" class="btn btn-sm" data-gs-pick-sheet="${escapeHtml(f.spreadsheetId)}" data-gs-pick-title="${escapeHtml(f.title)}" ${isBusy ? "disabled" : ""}>Use</button>
+                    </div>`
+                  )
+                  .join("")}
+              </div>`
+            : ""
+        }
+      </div>
+    </div>
+
+    <div class="card" style="display:grid; gap:12px; margin-top:14px;">
+      <div class="section-head" style="margin-bottom:0;">
+        <div>
+          <h3>3. Choose Data Tabs to Sync (${selectedModules.length} / ${GOOGLE_SHEETS_MODULES.length})</h3>
+          <div style="font-size:12px; color:var(--muted);">
+            ${linkedId ? `Linked to: <strong>${escapeHtml(gs.spreadsheetTitle || linkedId)}</strong>` : "No spreadsheet linked yet — create one or paste a link above."}
+          </div>
+        </div>
+        <div class="action-cell">
+          <button id="gs-select-all-btn" type="button" class="btn btn-sm">Select All</button>
+          <button id="gs-clear-modules-btn" type="button" class="btn btn-sm">Clear</button>
+        </div>
+      </div>
+
+      <div class="chip-row">
+        ${GOOGLE_SHEETS_MODULES.map((mod) => {
+          const active = selectedModules.includes(mod.key);
+          const count = moduleCounts[mod.key] ?? 0;
+          return `<button type="button" class="chip ${active ? "active" : ""}" data-gs-toggle-module="${mod.key}">${escapeHtml(mod.label)} (${count})</button>`;
+        }).join("")}
+      </div>
+
+      <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+        <button id="gs-sync-now-btn" type="button" class="btn btn-primary" ${!isConnected || !linkedId || !selectedModules.length || isBusy ? "disabled" : ""}>
+          ${isBusy ? "Syncing..." : `Sync Now (${selectedModules.length} Tabs)`}
+        </button>
+        ${
+          linkedUrl
+            ? `<a class="btn" href="${escapeHtml(linkedUrl)}" target="_blank" rel="noopener noreferrer">Open Linked Spreadsheet ↗</a>`
+            : ""
+        }
+        ${gs.lastSyncedAt ? `<span style="font-size:12px; color:var(--muted);">Last synced: ${escapeHtml(new Date(gs.lastSyncedAt).toLocaleString())}</span>` : ""}
+      </div>
+    </div>
+  `;
+}
+

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   FIREBASE_CONFIG,
   FIRESTORE_DATABASE_ID,
+  GOOGLE_SHEETS_MODULES,
   HOSTED_WEB_URL,
   MATERIAL_SECTOR_OPTIONS,
   SELECTIVE_RESET_COLLECTION_OPTIONS,
@@ -16,18 +17,24 @@ import {
   availablePlantSections,
   availableSummarySections,
   buildFinishedGoodsSnapshotPayload,
+  buildGoogleSpreadsheetUrl,
   buildLocalAgriBotInsight,
   buildMultiTabBranchSnapshotPayload,
   buildResetViewStateDefaults,
   countRecordsUsingPlant,
+  filterArchivedDailyLogs,
+  filterHistoryBreadcrumbs,
   getConfiguredWorkspacePlants,
   getDefaultSnapshotModulesForBranch,
+  getEarliestRecordDate,
   getMaterialSectorBadgeMeta,
   getSnapshotBranchKeys,
   getWorkspaceSyncErrorSummary,
   isAppCheckOrAuthError,
   isCloudAiFallbackableError,
+  parseGoogleSpreadsheetId,
   readExplicitWorkspaceChoice,
+  sanitizeSpreadsheetCell,
   buildAiPlantContextSnapshot,
   buildBatchCreatePayload,
   buildBatchDeleteMaterialPlan,
@@ -2598,6 +2605,64 @@ test("getMaterialSectorBadgeMeta maps every material sector to a color-coded bad
   assert.equal(formatSupplierTagForSector("PREMIX", "Micro • Slow Moving • RESTOCK NEEDED"), "Premix • RESTOCK NEEDED");
   assert.equal(formatSupplierTagForSector("MACRO", "Micro • Slow Moving"), "Macro Grain Supply");
   assert.equal(formatSupplierTagForSector("MICRO_FAST", "Micro • Slow Moving"), "Micro • Fast Moving");
+});
+
+test("unlimited backtracking helpers preserve long timelines and Google Sheets helpers validate URLs safely", () => {
+  const earliest = getEarliestRecordDate({
+    batches: [{ date: "2024-03-15" }],
+    dispatches: [{ date: "2023-11-02" }],
+    orders: [{ orderDate: "2025-01-10" }],
+    savedDailyLogs: [{ date: "2022-07-01" }],
+    breadcrumbs: [{ dateStr: "2021-05-20" }],
+    todayIso: "2026-12-28"
+  });
+  assert.equal(earliest, "2021-05-20");
+
+  // History returns all >100 entries with no truncation and filters by From/To dates
+  const manyBreadcrumbs = Array.from({ length: 240 }, (_, i) => {
+    const year = i < 120 ? "2024" : "2026";
+    const day = String((i % 28) + 1).padStart(2, "0");
+    return {
+      id: `bc_${i}`,
+      category: i % 2 === 0 ? "Orders" : "Inventory",
+      action: `Action ${i}`,
+      details: `Detail ${year}-${day}`,
+      dateStr: `${year}-06-${day}`,
+      timestampMillis: i
+    };
+  });
+  assert.equal(filterHistoryBreadcrumbs(manyBreadcrumbs).length, 240);
+  const only2024 = filterHistoryBreadcrumbs(manyBreadcrumbs, { dateFrom: "2024-01-01", dateTo: "2024-12-31" });
+  assert.equal(only2024.length, 120);
+  assert.ok(only2024.every((b) => b.dateStr.startsWith("2024-")));
+  assert.equal(filterHistoryBreadcrumbs(manyBreadcrumbs, { categoryFilter: "Orders", searchText: "2026-11" }).length > 0, true);
+
+  // Archived daily logs return all >120 entries with no truncation and filter cleanly
+  const manyLogs = Array.from({ length: 185 }, (_, i) => {
+    const d = new Date(Date.UTC(2025, 0, 1 + i));
+    const date = d.toISOString().slice(0, 10);
+    return { date, saveMode: i % 3 === 0 ? "Manual" : "Auto", savedByEmail: "ops@example.com" };
+  });
+  assert.equal(filterArchivedDailyLogs(manyLogs).length, 185);
+  assert.equal(filterArchivedDailyLogs(manyLogs, { dateFrom: "2025-01-01", dateTo: "2025-01-31" }).length, 31);
+  assert.equal(filterArchivedDailyLogs(manyLogs, { searchText: "Manual" }).length, Math.ceil(185 / 3));
+
+  // Google Sheets URL/ID validation & safe URL construction
+  const validId = "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms";
+  assert.equal(parseGoogleSpreadsheetId(`https://docs.google.com/spreadsheets/d/${validId}/edit#gid=0`), validId);
+  assert.equal(parseGoogleSpreadsheetId(validId), validId);
+  assert.equal(parseGoogleSpreadsheetId("javascript:alert(1)"), "");
+  assert.equal(parseGoogleSpreadsheetId("https://evil.example.com/spreadsheets/d/" + validId), "");
+  assert.equal(parseGoogleSpreadsheetId("short"), "");
+  assert.equal(buildGoogleSpreadsheetUrl(validId), `https://docs.google.com/spreadsheets/d/${validId}/edit`);
+  assert.equal(buildGoogleSpreadsheetUrl("javascript:alert(1)"), "");
+
+  // Cell sanitization
+  assert.equal(sanitizeSpreadsheetCell(null), "");
+  assert.equal(sanitizeSpreadsheetCell(true), "Yes");
+  assert.equal(sanitizeSpreadsheetCell(false), "No");
+  assert.equal(sanitizeSpreadsheetCell(123.45678), 123.4568);
+  assert.equal(GOOGLE_SHEETS_MODULES.length, 12);
 });
 
 
