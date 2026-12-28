@@ -92,6 +92,7 @@ import {
   buildWorkspaceInviteCode,
   buildWorkspaceInvitePayload,
   classifyIngredientKind,
+  computeBomDeltaPlan,
   computeBomStockPlan,
   computeDailyLogFingerprint,
   computeDailyLogs,
@@ -116,7 +117,10 @@ import {
   inferBomType,
   isAppCheckOrAuthError,
   isCloudAiFallbackableError,
+  isMaterialFlaggedForRestock,
   makeDocId,
+  markSupplierAsFromProduction,
+  markSupplierNeedsRestock,
   missingCatalogEntities,
   normalizePlantSectionTarget,
   normalizeSnapshotBranchKey,
@@ -125,7 +129,6 @@ import {
   parseBulkBatchRows,
   parseInviteQueryParams,
   readExplicitWorkspaceChoice,
-  markSupplierAsFromProduction,
   resolveRole,
   resolveSnapshotModulesForBranch,
   resolveWorkspacePlants,
@@ -135,12 +138,12 @@ import {
   sanitizePlantSectionsList,
   summarizeSelectedOrders,
   todayIsoDate
-} from "./operations.js?v=20261221d";
+} from "./operations.js?v=20261227a";
 import {
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261221d";
+} from "./snapshot.js?v=20261227a";
 import {
   escapeHtml,
   formatNum,
@@ -160,7 +163,7 @@ import {
   renderScheduleTab,
   renderSummaryTab,
   renderTeamTab
-} from "./views.js?v=20261221d";
+} from "./views.js?v=20261227a";
 import {
   closeModal,
   openAdjustRawModal,
@@ -190,7 +193,7 @@ import {
   openSelectiveResetModal,
   openSkuModal,
   openSkuTemplateModal
-} from "./modals.js?v=20261221d";
+} from "./modals.js?v=20261227a";
 
 const firebaseApp = initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(firebaseApp);
@@ -534,6 +537,77 @@ function buildBomStockFirestoreOps(ownerId, plan, dateStr = todayIsoDate()) {
     ops,
     deductedCount: aggregated.size,
     deductedTotalKg: Number(deductedTotalKg.toFixed(2))
+  };
+}
+
+function buildBomDeltaFirestoreOps(ownerId, deltaPlan, dateStr = todayIsoDate()) {
+  const ops = [];
+  const aggregated = new Map();
+  let totalDeltaDeductedKg = 0;
+  let totalDeltaReturnedKg = 0;
+
+  for (const adj of deltaPlan?.adjustments || []) {
+    if (!adj.material?.id || Math.abs(Number(adj.deductDeltaKg || 0)) <= 0.005) continue;
+    const prev = aggregated.get(adj.material.id);
+    if (prev) {
+      prev.deductDeltaKg = Number((prev.deductDeltaKg + Number(adj.deductDeltaKg || 0)).toFixed(2));
+    } else {
+      aggregated.set(adj.material.id, {
+        material: adj.material,
+        materialName: adj.materialName || adj.material.name,
+        deductDeltaKg: Number(adj.deductDeltaKg || 0)
+      });
+    }
+  }
+
+  const insufficientItems = [];
+  for (const [matId, entry] of aggregated.entries()) {
+    if (Math.abs(entry.deductDeltaKg) <= 0.005) continue;
+    const beforeKg = Number(entry.material.currentStockKg || 0);
+    if (entry.deductDeltaKg > 0 && entry.deductDeltaKg - beforeKg > 0.005) {
+      insufficientItems.push({
+        material: entry.material,
+        materialId: matId,
+        materialName: entry.materialName,
+        beforeKg,
+        shortageKg: Number((entry.deductDeltaKg - beforeKg).toFixed(2)),
+        missingInInventory: false
+      });
+      continue;
+    }
+    const nextStockKg = Math.max(0, Number((beforeKg - entry.deductDeltaKg).toFixed(2)));
+    const shouldClearRestockFlag =
+      entry.deductDeltaKg < 0 &&
+      isMaterialFlaggedForRestock(entry.material) &&
+      nextStockKg > Number(entry.material.reorderThresholdKg || 0);
+    const nextSupplierName = shouldClearRestockFlag
+      ? markSupplierNeedsRestock(entry.material.supplierName, true)
+      : entry.material.supplierName;
+
+    if (entry.deductDeltaKg > 0) totalDeltaDeductedKg += entry.deductDeltaKg;
+    else totalDeltaReturnedKg += Math.abs(entry.deductDeltaKg);
+
+    ops.push({
+      type: "update",
+      ref: doc(db, "users", ownerId, "raw_materials", matId),
+      data: buildRawMaterialUpdatePayload(
+        {
+          ...entry.material,
+          supplierName: nextSupplierName,
+          currentStockKg: nextStockKg,
+          lastRestockedDate: entry.deductDeltaKg < 0 ? dateStr : entry.material.lastRestockedDate || dateStr
+        },
+        serverTimestamp()
+      )
+    });
+  }
+
+  return {
+    ops,
+    insufficientItems,
+    adjustedCount: ops.length,
+    totalDeltaDeductedKg: Number(totalDeltaDeductedKg.toFixed(2)),
+    totalDeltaReturnedKg: Number(totalDeltaReturnedKg.toFixed(2))
   };
 }
 
@@ -3237,6 +3311,77 @@ const modalActions = {
     }
   },
 
+  async flagMaterialsForRestock(items = [], contextLabel = "", entityRef = "") {
+    const ownerId = state.activeWorkspaceOwnerId;
+    if (!ownerId || !Array.isArray(items) || !items.length) return;
+    try {
+      const seenIds = new Set();
+      const ops = [];
+      const flaggedNames = [];
+      const missingNames = [];
+      const updatedMap = new Map();
+
+      for (const item of items) {
+        const mat =
+          item?.material ||
+          (item?.materialId && state.rawMaterials.find((m) => m.id === item.materialId)) ||
+          (item?.materialName &&
+            state.rawMaterials.find(
+              (m) => String(m.name || "").trim().toLowerCase() === String(item.materialName || "").trim().toLowerCase()
+            )) ||
+          null;
+        const label = String(mat?.name || item?.materialName || "Unknown material").trim();
+        if (mat?.id) {
+          if (seenIds.has(mat.id)) continue;
+          seenIds.add(mat.id);
+          const nextSupplier = markSupplierNeedsRestock(mat.supplierName);
+          ops.push({
+            type: "update",
+            ref: doc(db, "users", ownerId, "raw_materials", mat.id),
+            data: buildRawMaterialUpdatePayload(
+              {
+                ...mat,
+                supplierName: nextSupplier,
+                alertsEnabled: true
+              },
+              serverTimestamp()
+            )
+          });
+          updatedMap.set(mat.id, { ...mat, supplierName: nextSupplier, alertsEnabled: true });
+          flaggedNames.push(label);
+        } else if (!missingNames.includes(label)) {
+          missingNames.push(label);
+        }
+      }
+
+      if (ops.length) {
+        await commitOperationsInChunks(ops);
+        state.rawMaterials = state.rawMaterials.map((m) => updatedMap.get(m.id) || m);
+      }
+
+      const summaryNames = [
+        ...flaggedNames,
+        ...missingNames.map((n) => `${n} (not in inventory)`)
+      ];
+      const previewList = summaryNames.slice(0, 4).join(", ") + (summaryNames.length > 4 ? ` +${summaryNames.length - 4} more` : "");
+      showToast(
+        ops.length
+          ? `Flagged ${ops.length} material(s) as RESTOCK NEEDED: ${previewList}`
+          : `No stocks available — add missing item(s) to Raw Materials: ${previewList}`
+      );
+      logBreadcrumb({
+        category: "Inventory",
+        action: "Restock Flagged",
+        details: `${contextLabel ? `${contextLabel} • ` : ""}${summaryNames.join(", ")}`.slice(0, 490),
+        entityRef: String(entityRef || ""),
+        severity: "Warning"
+      });
+      render();
+    } catch (err) {
+      showToast(err?.message || "Failed to flag materials for restock.");
+    }
+  },
+
   async completeScheduleRun(schedule, input) {
     const ownerId = state.activeWorkspaceOwnerId;
     try {
@@ -3286,6 +3431,14 @@ const modalActions = {
             rawMaterials: state.rawMaterials || [],
             addOutputToStock: false
           });
+          if (plan.hasMissingOrShort) {
+            await modalActions.flagMaterialsForRestock(
+              plan.shortages,
+              `Schedule ${schedule.productName} (${formatNum(batchPayload.actualRecoveredKg, 1)} kg)`,
+              schedule.id
+            );
+            return;
+          }
           const stockOps = buildBomStockFirestoreOps(ownerId, plan, input.date || todayIsoDate());
           ops.push(...stockOps.ops);
           deductedCount = stockOps.deductedCount;
@@ -3316,13 +3469,73 @@ const modalActions = {
     const ownerId = state.activeWorkspaceOwnerId;
     try {
       if (existingBatch) {
-        await updateDoc(
-          doc(db, "users", ownerId, "production_batches", existingBatch.id),
-          buildBatchUpdatePayload(input, serverTimestamp())
-        );
+        const updatePayload = buildBatchUpdatePayload(input, serverTimestamp());
+        const ops = [
+          {
+            type: "update",
+            ref: doc(db, "users", ownerId, "production_batches", existingBatch.id),
+            data: updatePayload
+          }
+        ];
+
+        let deltaNote = "";
+        if (input.syncMaterialsDelta !== false) {
+          const matchedBom = findMatchingBomForProduct(
+            state.boms || [],
+            updatePayload.productName,
+            updatePayload.section,
+            "FINISHED_GOODS"
+          );
+          if (matchedBom) {
+            const deltaPlan = computeBomDeltaPlan({
+              bom: matchedBom,
+              oldWeightKg: Number(existingBatch.actualRecoveredKg || 0),
+              newWeightKg: Number(updatePayload.actualRecoveredKg || 0),
+              rawMaterials: state.rawMaterials || []
+            });
+            if (deltaPlan.hasChange) {
+              if (deltaPlan.hasMissingOrShort) {
+                await modalActions.flagMaterialsForRestock(
+                  deltaPlan.shortages,
+                  `Batch edit ${updatePayload.productName} (+${formatNum(deltaPlan.deltaKg, 1)} kg)`,
+                  existingBatch.id
+                );
+                return;
+              }
+              const deltaOps = buildBomDeltaFirestoreOps(
+                ownerId,
+                deltaPlan,
+                updatePayload.date || todayIsoDate()
+              );
+              if (deltaOps.insufficientItems.length) {
+                await modalActions.flagMaterialsForRestock(
+                  deltaOps.insufficientItems,
+                  `Batch edit ${updatePayload.productName} (+${formatNum(deltaPlan.deltaKg, 1)} kg)`,
+                  existingBatch.id
+                );
+                return;
+              }
+              ops.push(...deltaOps.ops);
+              if (deltaOps.adjustedCount > 0) {
+                deltaNote =
+                  deltaPlan.direction === "deduct"
+                    ? ` & deducted ${formatNum(deltaOps.totalDeltaDeductedKg, 1)} kg extra across ${deltaOps.adjustedCount} material(s)`
+                    : ` & returned ${formatNum(deltaOps.totalDeltaReturnedKg, 1)} kg back to ${deltaOps.adjustedCount} material(s)`;
+              }
+            }
+          }
+        }
+
+        await commitOperationsInChunks(ops);
         closeModal();
-        showToast(`Updated batch for ${input.productName}.`);
-        logBreadcrumb({ category: "Recovery", action: "Updated Batch", details: input.productName, entityRef: existingBatch.id, severity: "Success" });
+        showToast(`Updated batch for ${input.productName}${deltaNote}.`);
+        logBreadcrumb({
+          category: "Recovery",
+          action: "Updated Batch",
+          details: `${input.productName} (${formatNum(existingBatch.actualRecoveredKg, 1)} → ${formatNum(updatePayload.actualRecoveredKg, 1)} kg${deltaNote})`,
+          entityRef: existingBatch.id,
+          severity: "Success"
+        });
       } else {
         const id = makeDocId("bat");
         const payload = buildBatchCreatePayload(ownerId, input, serverTimestamp());
@@ -3350,6 +3563,14 @@ const modalActions = {
               rawMaterials: state.rawMaterials || [],
               addOutputToStock: false
             });
+            if (plan.hasMissingOrShort) {
+              await modalActions.flagMaterialsForRestock(
+                plan.shortages,
+                `Batch ${payload.productName} (${formatNum(payload.actualRecoveredKg, 1)} kg)`,
+                id
+              );
+              return;
+            }
             const stockOps = buildBomStockFirestoreOps(ownerId, plan, payload.date || todayIsoDate());
             ops.push(...stockOps.ops);
             deductedCount = stockOps.deductedCount;
@@ -3427,9 +3648,14 @@ const modalActions = {
     const ownerId = state.activeWorkspaceOwnerId;
     try {
       const newStock = Math.max(0, Number((Number(mat.currentStockKg || 0) + Number(deltaKg || 0)).toFixed(2)));
+      const clearedRestock =
+        deltaKg > 0 &&
+        isMaterialFlaggedForRestock(mat) &&
+        newStock > Number(mat.reorderThresholdKg || 0);
       const upd = buildRawMaterialUpdatePayload(
         {
           ...mat,
+          supplierName: clearedRestock ? markSupplierNeedsRestock(mat.supplierName, true) : mat.supplierName,
           currentStockKg: newStock,
           lastRestockedDate: deltaKg > 0 ? todayIsoDate() : mat.lastRestockedDate || todayIsoDate()
         },
@@ -3437,11 +3663,15 @@ const modalActions = {
       );
       await updateDoc(doc(db, "users", ownerId, "raw_materials", mat.id), upd);
       closeModal();
-      showToast(`${mat.name} updated to ${formatNum(newStock, 1)} kg.`);
+      showToast(
+        clearedRestock
+          ? `${mat.name} restocked to ${formatNum(newStock, 1)} kg (restock flag cleared).`
+          : `${mat.name} updated to ${formatNum(newStock, 1)} kg.`
+      );
       logBreadcrumb({
         category: "Inventory",
         action: deltaKg >= 0 ? "Restocked Raw Material" : "Consumed Raw Material",
-        details: `${mat.name}: ${deltaKg >= 0 ? "+" : ""}${deltaKg} kg`,
+        details: `${mat.name}: ${deltaKg >= 0 ? "+" : ""}${deltaKg} kg${clearedRestock ? " • Restock flag cleared" : ""}`,
         entityRef: mat.id,
         severity: "Success"
       });
@@ -5096,6 +5326,39 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
       });
       showToast(`Started milling run: ${sch.productName}.`);
       logBreadcrumb({ category: "Schedule", action: "Started Milling Run", details: sch.productName, entityRef: sch.id, severity: "Info" });
+    };
+  });
+
+  viewRoot.querySelectorAll("[data-flag-schedule-restock]").forEach((btn) => {
+    btn.onclick = async () => {
+      const sch = state.schedules.find((x) => x.id === btn.dataset.flagScheduleRestock);
+      if (!sch) return;
+      const matchedBom = findMatchingBomForProduct(
+        state.boms || [],
+        sch.productName,
+        sch.section,
+        "FINISHED_GOODS"
+      );
+      if (!matchedBom) {
+        showToast("No matching Finished Goods BOM found for this schedule.");
+        return;
+      }
+      const plan = computeBomStockPlan({
+        bom: matchedBom,
+        batchWeightKg: Number(sch.expectedWeightKg || 0),
+        rawMaterials: state.rawMaterials || [],
+        addOutputToStock: false
+      });
+      if (!plan.hasMissingOrShort) {
+        showToast("All materials are now in stock for this schedule run.");
+        render();
+        return;
+      }
+      await modalActions.flagMaterialsForRestock(
+        plan.shortages,
+        `Schedule ${sch.productName} (${formatNum(sch.expectedWeightKg, 0)} kg)`,
+        sch.id
+      );
     };
   });
 

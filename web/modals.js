@@ -23,6 +23,7 @@ import {
   buildSkuInventoryTsv,
   buildUnifiedBomMaterialList,
   classifyIngredientKind,
+  computeBomDeltaPlan,
   computeBomStockPlan,
   computeSkuSummaries,
   countRecordsUsingPlant,
@@ -38,6 +39,7 @@ import {
   inferBomType,
   inferMaterialSector,
   inferMovementTag,
+  isMaterialFlaggedForRestock,
   isMaterialFromProduction,
   parseBulkSkuCsv,
   resolveWorkspacePlants,
@@ -45,13 +47,13 @@ import {
   stripBomTypeTag,
   todayIsoDate,
   validateSelectiveResetInput
-} from "./operations.js?v=20261221d";
+} from "./operations.js?v=20261227a";
 import {
   canvasToBlob,
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261221d";
+} from "./snapshot.js?v=20261227a";
 
 function getPlantOptions(state, currentValue = "") {
   const base = resolveWorkspacePlants(state || {});
@@ -2439,28 +2441,144 @@ export function openScheduleModal(state, { schedule = null, prefillSku = null, p
   );
 }
 
-function renderBomDeductionPreviewHtml(bom, batchKg, rawMaterials, checkboxName = "deductFromBom", checked = true) {
+function renderBomDeductionPreviewHtml(bom, batchKg, rawMaterials, checkboxName = "deductFromBom", checked = true, { showFlagButton = true } = {}) {
   if (!bom) {
     return `<div style="font-size:11.5px; color:var(--muted); padding:6px 10px; border:1px dashed var(--border); border-radius:8px;">No matching Finished Goods BOM saved for this product yet. Raw materials stock will not be auto-deducted.</div>`;
   }
   const plan = computeBomStockPlan({ bom, batchWeightKg: Math.max(0.1, Number(batchKg || 1)), rawMaterials });
-  const chips = plan.deductions
-    .slice(0, 12)
+  const rowsHtml = plan.deductions
     .map((d) => {
       const km = getIngredientKindMeta(d.kind);
-      const warn = d.missingInInventory ? " (not in stock)" : d.shortageKg > 0.005 ? ` (short ${formatKg(d.shortageKg)} kg)` : "";
-      return `<span class="pill ${km.pillClass}" style="padding:2px 7px; font-size:10.5px;">${escapeAttr(km.shortLabel)} ${escapeAttr(d.materialName)}: -${formatKg(d.requiredKg)} kg${escapeAttr(warn)}</span>`;
+      const isShort = d.missingInInventory || d.shortageKg > 0.005;
+      const alreadyFlagged = d.material && isMaterialFlaggedForRestock(d.material);
+      const statusHtml = d.missingInInventory
+        ? `<span class="pill pill-critical" style="font-size:10px;">No stocks available</span>`
+        : d.shortageKg > 0.005
+          ? `<span class="pill pill-critical" style="font-size:10px;">No stocks available (short ${formatKg(d.shortageKg)} kg)</span>`
+          : `<span class="pill pill-healthy" style="font-size:10px;">OK</span>`;
+      return `<tr style="${isShort ? "background:#fef2f2;" : ""}">
+        <td>
+          <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+            <span class="pill ${km.pillClass}" style="padding:1px 6px; font-size:9.5px;">${escapeAttr(km.shortLabel)}</span>
+            <strong>${escapeAttr(d.materialName)}</strong>
+            ${alreadyFlagged ? `<span class="pill pill-critical" style="padding:1px 5px; font-size:9px;">RESTOCK NEEDED</span>` : ""}
+          </div>
+        </td>
+        <td><strong>${d.missingInInventory ? "0.00 kg" : `${formatKg(d.beforeKg)} kg`}</strong></td>
+        <td><strong>-${formatKg(d.requiredKg)} kg</strong></td>
+        <td>${d.missingInInventory ? "0.00 kg" : `${formatKg(d.afterKg)} kg`}</td>
+        <td>${statusHtml}</td>
+      </tr>`;
     })
     .join("");
-  const extraCount = Math.max(0, plan.deductions.length - 12);
+
+  const blockedBanner = plan.hasMissingOrShort
+    ? `<div style="padding:8px 10px; border-radius:8px; background:#fef2f2; border:1px solid #fca5a5; color:#991b1b; font-size:12px; display:grid; gap:6px;">
+        <div><strong>No stocks available — Production blocked.</strong> Restock these unavailable/short item(s) before continuing:</div>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          ${plan.shortages
+            .map(
+              (s) =>
+                `<span class="pill pill-critical" style="font-size:10px;">${escapeAttr(s.materialName)}: ${s.missingInInventory ? "0 kg on hand" : `${formatKg(s.beforeKg)} / ${formatKg(s.requiredKg)} kg`}</span>`
+            )
+            .join("")}
+        </div>
+        ${
+          showFlagButton
+            ? `<div><button type="button" class="btn btn-danger btn-sm" data-flag-restock-btn="1">Flag Out-of-Stock Items for Restock</button></div>`
+            : ""
+        }
+      </div>`
+    : "";
+
   return `
-    <div class="bom-deduct-box ${plan.hasMissingOrShort ? "has-warning" : ""}">
+    <div class="bom-deduct-box ${plan.hasMissingOrShort ? "has-warning" : ""}" style="display:grid; gap:8px;">
       <label style="display:flex; align-items:center; gap:8px; margin:0; font-size:12.5px; font-weight:700; cursor:pointer;">
         <input type="checkbox" name="${escapeAttr(checkboxName)}" ${checked ? "checked" : ""} />
         <span>Deduct ${plan.matchedCount} matched BOM ingredient(s) from Materials stock (${formatKg(plan.totalRequiredKg)} kg total)</span>
       </label>
-      <div class="bom-deduct-preview">${chips}${extraCount > 0 ? `<span class="pill pill-neutral" style="font-size:10.5px;">+${extraCount} more</span>` : ""}</div>
-      ${plan.hasMissingOrShort ? `<div style="font-size:11px; color:#92400e;">Some ingredients are missing or short — matched items will deduct down to 0 kg minimum.</div>` : ""}
+      ${blockedBanner}
+      <div class="table-wrap" style="max-height:200px; overflow-y:auto;">
+        <table>
+          <thead><tr><th>Ingredient</th><th>Existing Stock</th><th>Required</th><th>After</th><th>Status</th></tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+function renderBomDeltaPreviewHtml(bom, oldWeightKg, newWeightKg, rawMaterials, checked = true) {
+  if (!bom) {
+    return `<div style="font-size:11.5px; color:var(--muted); padding:6px 10px; border:1px dashed var(--border); border-radius:8px;">No matching Finished Goods BOM saved for this product. Editing recovered kg will not auto-adjust raw materials.</div>`;
+  }
+  const deltaPlan = computeBomDeltaPlan({ bom, oldWeightKg, newWeightKg, rawMaterials });
+  if (!deltaPlan.hasChange) {
+    return `
+      <div class="bom-deduct-box" style="display:grid; gap:4px;">
+        <label style="display:flex; align-items:center; gap:8px; margin:0; font-size:12.5px; font-weight:700; cursor:pointer;">
+          <input type="checkbox" name="syncMaterialsDelta" ${checked ? "checked" : ""} />
+          <span>Automatically adjust raw materials stock if Recovered kg changes</span>
+        </label>
+        <div style="font-size:11.5px; color:var(--muted);">Currently unchanged (${formatKg(oldWeightKg)} kg). Edit Recovered kg to deduct extra materials or return unused stock.</div>
+      </div>
+    `;
+  }
+  const isDeduct = deltaPlan.deltaKg > 0;
+  const rowsHtml = deltaPlan.adjustments
+    .map((a) => {
+      const km = getIngredientKindMeta(a.kind);
+      const isShort = a.missingInInventory || a.shortageKg > 0.005;
+      const adjText = a.deductDeltaKg > 0 ? `-${formatKg(a.deductDeltaKg)} kg` : `+${formatKg(Math.abs(a.deductDeltaKg))} kg`;
+      const statusHtml = isShort
+        ? `<span class="pill pill-critical" style="font-size:10px;">No stocks available</span>`
+        : a.deductDeltaKg > 0
+          ? `<span class="pill pill-warn" style="font-size:10px;">Deduct extra</span>`
+          : `<span class="pill pill-healthy" style="font-size:10px;">Return to stock</span>`;
+      return `<tr style="${isShort ? "background:#fef2f2;" : ""}">
+        <td>
+          <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+            <span class="pill ${km.pillClass}" style="padding:1px 6px; font-size:9.5px;">${escapeAttr(km.shortLabel)}</span>
+            <strong>${escapeAttr(a.materialName)}</strong>
+          </div>
+        </td>
+        <td><strong>${a.material ? `${formatKg(a.beforeKg)} kg` : "0.00 kg"}</strong></td>
+        <td><strong>${adjText}</strong></td>
+        <td>${a.material ? `${formatKg(a.afterKg)} kg` : "—"}</td>
+        <td>${statusHtml}</td>
+      </tr>`;
+    })
+    .join("");
+
+  const blockedBanner = deltaPlan.hasMissingOrShort
+    ? `<div style="padding:8px 10px; border-radius:8px; background:#fef2f2; border:1px solid #fca5a5; color:#991b1b; font-size:12px; display:grid; gap:6px;">
+        <div><strong>No stocks available for extra ${formatKg(deltaPlan.deltaKg)} kg.</strong> Restock these material(s) before increasing recovered finished goods:</div>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          ${deltaPlan.shortages
+            .map(
+              (s) =>
+                `<span class="pill pill-critical" style="font-size:10px;">${escapeAttr(s.materialName)}: ${s.missingInInventory ? "0 kg on hand" : `${formatKg(s.beforeKg)} / ${formatKg(s.deductDeltaKg)} kg`}</span>`
+            )
+            .join("")}
+        </div>
+        <div><button type="button" class="btn btn-danger btn-sm" data-flag-restock-btn="1">Flag Out-of-Stock Items for Restock</button></div>
+      </div>`
+    : "";
+
+  return `
+    <div class="bom-deduct-box ${deltaPlan.hasMissingOrShort ? "has-warning" : ""}" style="display:grid; gap:8px;">
+      <label style="display:flex; align-items:center; gap:8px; margin:0; font-size:12.5px; font-weight:700; cursor:pointer;">
+        <input type="checkbox" name="syncMaterialsDelta" ${checked ? "checked" : ""} />
+        <span>${isDeduct ? `Deduct extra materials for +${formatKg(deltaPlan.deltaKg)} kg recovered` : `Return unused materials for ${formatKg(deltaPlan.deltaKg)} kg recovered`} (${deltaPlan.matchedCount} matched)</span>
+      </label>
+      <div style="font-size:11.5px; color:var(--muted);">Previous: <strong>${formatKg(oldWeightKg)} kg</strong> → New: <strong>${formatKg(newWeightKg)} kg</strong></div>
+      ${blockedBanner}
+      <div class="table-wrap" style="max-height:200px; overflow-y:auto;">
+        <table>
+          <thead><tr><th>Ingredient</th><th>Existing Stock</th><th>Adjustment</th><th>After</th><th>Status</th></tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
     </div>
   `;
 }
@@ -2499,25 +2617,75 @@ export function openCompleteScheduleModal(schedule, actions, state = null) {
         <div id="complete-sched-bom-preview">
           ${state ? renderBomDeductionPreviewHtml(matchedBom, schedule.expectedWeightKg, state.rawMaterials || [], "deductFromBom", Boolean(matchedBom)) : ""}
         </div>
-        <button type="submit" class="btn btn-primary">Complete &amp; Post Batch</button>
+        <button id="complete-sched-submit-btn" type="submit" class="btn btn-primary">Complete &amp; Post Batch</button>
       </form>
     `,
     (root) => {
+      root.querySelector(".modal")?.classList.add("modal-wide");
       const form = root.querySelector("#complete-sched-form");
       const previewEl = root.querySelector("#complete-sched-bom-preview");
+      const submitBtn = root.querySelector("#complete-sched-submit-btn");
+
       const refreshPreview = () => {
         if (!state || !previewEl) return;
         const wasChecked = form.deductFromBom ? form.deductFromBom.checked : Boolean(matchedBom);
         const batchKg = Math.max(0.1, Number(form.actualRecoveredKg.value || schedule.expectedWeightKg || 1));
         previewEl.innerHTML = renderBomDeductionPreviewHtml(matchedBom, batchKg, state.rawMaterials || [], "deductFromBom", wasChecked);
+
+        const plan = matchedBom && wasChecked
+          ? computeBomStockPlan({ bom: matchedBom, batchWeightKg: batchKg, rawMaterials: state.rawMaterials || [] })
+          : null;
+        const isBlocked = Boolean(plan && plan.hasMissingOrShort);
+        if (submitBtn) {
+          submitBtn.disabled = isBlocked;
+          submitBtn.textContent = isBlocked
+            ? "No Stocks Available — Cannot Complete"
+            : "Complete & Post Batch";
+        }
+        if (form.deductFromBom) {
+          form.deductFromBom.onchange = refreshPreview;
+        }
+        previewEl.querySelector("[data-flag-restock-btn]")?.addEventListener("click", async () => {
+          if (!plan || !plan.shortages.length || !actions.flagMaterialsForRestock) return;
+          await actions.flagMaterialsForRestock(
+            plan.shortages,
+            `Schedule ${schedule.productName} (${formatKg(batchKg)} kg)`,
+            schedule.id
+          );
+          refreshPreview();
+        });
       };
+
       form.bagsProduced.oninput = () => {
         form.actualRecoveredKg.value = Number(form.bagsProduced.value || 1) * Number(schedule.bagWeightKg || 25);
         refreshPreview();
       };
       form.actualRecoveredKg.oninput = refreshPreview;
+      refreshPreview();
+
       form.onsubmit = async (e) => {
         e.preventDefault();
+        const batchKg = Math.max(0.1, Number(form.actualRecoveredKg.value || schedule.expectedWeightKg || 1));
+        if (matchedBom && form.deductFromBom?.checked && state) {
+          const checkPlan = computeBomStockPlan({
+            bom: matchedBom,
+            batchWeightKg: batchKg,
+            rawMaterials: state.rawMaterials || []
+          });
+          if (checkPlan.hasMissingOrShort) {
+            if (actions.flagMaterialsForRestock) {
+              await actions.flagMaterialsForRestock(
+                checkPlan.shortages,
+                `Schedule ${schedule.productName} (${formatKg(batchKg)} kg)`,
+                schedule.id
+              );
+            } else {
+              actions.showToast?.("No stocks available. Production blocked.");
+            }
+            refreshPreview();
+            return;
+          }
+        }
         await actions.completeScheduleRun(schedule, {
           date: form.date.value,
           bagsProduced: form.bagsProduced.value,
@@ -2541,9 +2709,7 @@ export function openBatchModal(state, existingBatch, actions) {
     actualRecoveredKg: 60 * (state.skus[0]?.standardBagWeightKg || 25),
     remarks: state.skus[0]?.defaultRemarks || LINE_REMARKS_OPTIONS[0]
   };
-  const initialBom = !isEdit
-    ? findMatchingBomForProduct(state.boms || [], b.productName, b.section, "FINISHED_GOODS")
-    : null;
+  const initialBom = findMatchingBomForProduct(state.boms || [], b.productName, b.section, "FINISHED_GOODS");
 
   openModal(
     isEdit ? `Edit Batch • ${b.productName}` : "Log Production Batch",
@@ -2586,25 +2752,94 @@ export function openBatchModal(state, existingBatch, actions) {
             <datalist id="batch-rem-dl">${LINE_REMARKS_OPTIONS.map((r) => `<option value="${escapeAttr(r)}"></option>`).join("")}</datalist>
           </div>
         </div>
-        ${!isEdit ? `<div id="batch-bom-preview">${renderBomDeductionPreviewHtml(initialBom, b.actualRecoveredKg, state.rawMaterials || [], "deductFromBom", Boolean(initialBom))}</div>` : ""}
-        <button type="submit" class="btn btn-primary">${isEdit ? "Save Batch Changes" : "Save Batch"}</button>
+        ${
+          isEdit
+            ? `<div id="batch-edit-delta-preview">${renderBomDeltaPreviewHtml(initialBom, b.actualRecoveredKg, b.actualRecoveredKg, state.rawMaterials || [], Boolean(initialBom))}</div>`
+            : `<div id="batch-bom-preview">${renderBomDeductionPreviewHtml(initialBom, b.actualRecoveredKg, state.rawMaterials || [], "deductFromBom", Boolean(initialBom))}</div>`
+        }
+        <button id="batch-submit-btn" type="submit" class="btn btn-primary">${isEdit ? "Save Batch Changes" : "Save Batch"}</button>
       </form>
     `,
     (root) => {
+      root.querySelector(".modal")?.classList.add("modal-wide");
       const form = root.querySelector("#batch-form");
       const bomPreviewEl = root.querySelector("#batch-bom-preview");
+      const deltaPreviewEl = root.querySelector("#batch-edit-delta-preview");
+      const submitBtn = root.querySelector("#batch-submit-btn");
+
       const refreshBomPreview = () => {
-        if (isEdit || !bomPreviewEl) return;
         const matched = findMatchingBomForProduct(
           state.boms || [],
           form.productName.value,
           form.section.value,
           "FINISHED_GOODS"
         );
-        const wasChecked = form.deductFromBom ? form.deductFromBom.checked : Boolean(matched);
         const batchKg = Math.max(0.1, Number(form.actualRecoveredKg.value || 1));
+
+        if (isEdit && deltaPreviewEl) {
+          const wasChecked = form.syncMaterialsDelta ? form.syncMaterialsDelta.checked : Boolean(matched);
+          deltaPreviewEl.innerHTML = renderBomDeltaPreviewHtml(
+            matched,
+            existingBatch.actualRecoveredKg,
+            batchKg,
+            state.rawMaterials || [],
+            wasChecked
+          );
+          const deltaPlan = matched && wasChecked
+            ? computeBomDeltaPlan({
+                bom: matched,
+                oldWeightKg: existingBatch.actualRecoveredKg,
+                newWeightKg: batchKg,
+                rawMaterials: state.rawMaterials || []
+              })
+            : null;
+          const isBlocked = Boolean(deltaPlan && deltaPlan.hasChange && deltaPlan.hasMissingOrShort);
+          if (submitBtn) {
+            submitBtn.disabled = isBlocked;
+            submitBtn.textContent = isBlocked
+              ? "No Stocks Available — Cannot Save"
+              : "Save Batch Changes";
+          }
+          if (form.syncMaterialsDelta) {
+            form.syncMaterialsDelta.onchange = refreshBomPreview;
+          }
+          deltaPreviewEl.querySelector("[data-flag-restock-btn]")?.addEventListener("click", async () => {
+            if (!deltaPlan || !deltaPlan.shortages.length || !actions.flagMaterialsForRestock) return;
+            await actions.flagMaterialsForRestock(
+              deltaPlan.shortages,
+              `Batch edit ${form.productName.value} (+${formatKg(deltaPlan.deltaKg)} kg)`,
+              existingBatch.id
+            );
+            refreshBomPreview();
+          });
+          return;
+        }
+
+        if (!bomPreviewEl) return;
+        const wasChecked = form.deductFromBom ? form.deductFromBom.checked : Boolean(matched);
         bomPreviewEl.innerHTML = renderBomDeductionPreviewHtml(matched, batchKg, state.rawMaterials || [], "deductFromBom", wasChecked);
+        const plan = matched && wasChecked
+          ? computeBomStockPlan({ bom: matched, batchWeightKg: batchKg, rawMaterials: state.rawMaterials || [] })
+          : null;
+        const isBlocked = Boolean(plan && plan.hasMissingOrShort);
+        if (submitBtn) {
+          submitBtn.disabled = isBlocked;
+          submitBtn.textContent = isBlocked ? "No Stocks Available — Cannot Save" : "Save Batch";
+        }
+        if (form.deductFromBom) {
+          form.deductFromBom.onchange = refreshBomPreview;
+        }
+        bomPreviewEl.querySelector("[data-flag-restock-btn]")?.addEventListener("click", async () => {
+          if (!plan || !plan.shortages.length || !actions.flagMaterialsForRestock) return;
+          await actions.flagMaterialsForRestock(
+            plan.shortages,
+            `Batch ${form.productName.value} (${formatKg(batchKg)} kg)`,
+            ""
+          );
+          refreshBomPreview();
+        });
       };
+
       const recalc = () => {
         form.actualRecoveredKg.value = Number(form.bagsProduced.value || 0) * Number(form.bagWeightKg.value || 25);
         refreshBomPreview();
@@ -2622,13 +2857,56 @@ export function openBatchModal(state, existingBatch, actions) {
       };
       form.section.onchange = refreshBomPreview;
       wireSkuSearchField(root, "batch", state.skus, form);
-      if (!isEdit) {
-        form.bagsProduced.oninput = recalc;
-        form.bagWeightKg.oninput = recalc;
-        form.actualRecoveredKg.oninput = refreshBomPreview;
-      }
+      form.bagsProduced.oninput = recalc;
+      form.bagWeightKg.oninput = recalc;
+      form.actualRecoveredKg.oninput = refreshBomPreview;
+      refreshBomPreview();
+
       form.onsubmit = async (e) => {
         e.preventDefault();
+        const batchKg = Math.max(0.1, Number(form.actualRecoveredKg.value || 1));
+        const matched = findMatchingBomForProduct(
+          state.boms || [],
+          form.productName.value,
+          form.section.value,
+          "FINISHED_GOODS"
+        );
+        if (isEdit && matched && form.syncMaterialsDelta?.checked) {
+          const dPlan = computeBomDeltaPlan({
+            bom: matched,
+            oldWeightKg: existingBatch.actualRecoveredKg,
+            newWeightKg: batchKg,
+            rawMaterials: state.rawMaterials || []
+          });
+          if (dPlan.hasChange && dPlan.hasMissingOrShort) {
+            if (actions.flagMaterialsForRestock) {
+              await actions.flagMaterialsForRestock(
+                dPlan.shortages,
+                `Batch edit ${form.productName.value} (+${formatKg(dPlan.deltaKg)} kg)`,
+                existingBatch.id
+              );
+            }
+            refreshBomPreview();
+            return;
+          }
+        } else if (!isEdit && matched && form.deductFromBom?.checked) {
+          const plan = computeBomStockPlan({
+            bom: matched,
+            batchWeightKg: batchKg,
+            rawMaterials: state.rawMaterials || []
+          });
+          if (plan.hasMissingOrShort) {
+            if (actions.flagMaterialsForRestock) {
+              await actions.flagMaterialsForRestock(
+                plan.shortages,
+                `Batch ${form.productName.value} (${formatKg(batchKg)} kg)`,
+                ""
+              );
+            }
+            refreshBomPreview();
+            return;
+          }
+        }
         await actions.saveBatch(existingBatch, {
           date: form.date.value,
           section: form.section.value,
@@ -2638,6 +2916,7 @@ export function openBatchModal(state, existingBatch, actions) {
           actualRecoveredKg: form.actualRecoveredKg.value,
           remarks: form.remarks.value,
           deductFromBom: !isEdit && Boolean(form.deductFromBom?.checked),
+          syncMaterialsDelta: isEdit && Boolean(form.syncMaterialsDelta?.checked),
           scheduleRunId: existingBatch?.scheduleRunId || "",
           linkedOrderIds: existingBatch?.linkedOrderIds || [],
           linkedOrderCodes: existingBatch?.linkedOrderCodes || [],

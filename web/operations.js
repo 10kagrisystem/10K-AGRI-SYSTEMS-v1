@@ -232,6 +232,27 @@ export function markSupplierAsFromProduction(supplierName = "", bomType = "PREMI
   return `${safeBase} • From Production`.slice(0, 120);
 }
 
+export function isMaterialFlaggedForRestock(materialOrSupplier) {
+  const sup =
+    typeof materialOrSupplier === "string"
+      ? materialOrSupplier
+      : String(materialOrSupplier?.supplierName || materialOrSupplier?.notes || "");
+  return /restock\s+needed/i.test(sup);
+}
+
+export function markSupplierNeedsRestock(supplierName = "", clear = false) {
+  const cleaned = String(supplierName || "")
+    .replace(/\s*•\s*restock\s+needed/ig, "")
+    .replace(/\bRESTOCK NEEDED\b/ig, "")
+    .trim();
+  if (clear) {
+    return (cleaned || "Raw Materials").slice(0, 120);
+  }
+  const base = cleaned || "Raw Materials";
+  const maxBase = Math.max(0, 120 - " • RESTOCK NEEDED".length);
+  return `${base.slice(0, maxBase).trim()} • RESTOCK NEEDED`;
+}
+
 export function extractBomProductionMeta(bomOrNotes) {
   const rawNotes = typeof bomOrNotes === "string" ? bomOrNotes : String(bomOrNotes?.notes || "");
   const m = rawNotes.match(BOM_PROD_META_RE);
@@ -764,6 +785,70 @@ export function computeBomStockPlan({
           shouldCreate: shouldAddOutput && !outputMat
         }
       : null
+  };
+}
+
+export function computeBomDeltaPlan({
+  bom,
+  oldWeightKg = 0,
+  newWeightKg = 0,
+  rawMaterials = []
+} = {}) {
+  const safeOldKg = Math.max(0, Number(oldWeightKg || 0));
+  const safeNewKg = Math.max(0, Number(newWeightKg || 0));
+  const deltaKg = Number((safeNewKg - safeOldKg).toFixed(2));
+  const hasChange = Math.abs(deltaKg) > 0.005;
+
+  const matById = new Map((rawMaterials || []).filter((m) => m?.id).map((m) => [m.id, m]));
+  const matByName = new Map(
+    (rawMaterials || []).map((m) => [String(m?.name || "").trim().toLowerCase(), m])
+  );
+
+  const adjustments = !hasChange
+    ? []
+    : (bom?.lines || []).map((line) => {
+        const name = String(line?.materialName || "").trim();
+        const key = name.toLowerCase();
+        const mat = (line?.materialId && matById.get(line.materialId)) || matByName.get(key) || null;
+        const pct = Math.max(0, Number(line?.inclusionPct || 0));
+        // Positive deltaChangeKg means DEDUCT more from raw stock; negative means ADD BACK to raw stock
+        const deductDeltaKg = Number(((deltaKg * pct) / 100).toFixed(2));
+        const beforeKg = mat ? Number(mat.currentStockKg || 0) : 0;
+        const afterKg = mat ? Number(Math.max(0, beforeKg - deductDeltaKg).toFixed(2)) : 0;
+        const shortageKg = deductDeltaKg > 0 ? Number(Math.max(0, deductDeltaKg - beforeKg).toFixed(2)) : 0;
+        const kind = classifyIngredientKind(
+          mat || { name, category: line?.category, supplierName: line?.notes }
+        );
+        return {
+          material: mat,
+          materialId: mat?.id || line?.materialId || "",
+          materialName: mat?.name || name,
+          category: mat?.category || line?.category || RAW_CATEGORIES[0],
+          kind,
+          inclusionPct: pct,
+          deductDeltaKg,
+          beforeKg,
+          afterKg,
+          shortageKg,
+          missingInInventory: !mat && deductDeltaKg > 0
+        };
+      });
+
+  const shortages = adjustments.filter((a) => a.missingInInventory || a.shortageKg > 0.005);
+  return {
+    bomType: inferBomType(bom),
+    oldWeightKg: safeOldKg,
+    newWeightKg: safeNewKg,
+    deltaKg,
+    hasChange,
+    direction: !hasChange ? "none" : deltaKg > 0 ? "deduct" : "return",
+    adjustments,
+    shortages,
+    hasMissingOrShort: shortages.length > 0,
+    canApply: shortages.length === 0,
+    outOfStockStatus: shortages.length > 0 ? "No stocks available" : "Ready",
+    matchedCount: adjustments.filter((a) => Boolean(a.material?.id)).length,
+    totalDeltaRequiredKg: Number(adjustments.reduce((s, a) => s + a.deductDeltaKg, 0).toFixed(2))
   };
 }
 

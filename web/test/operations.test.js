@@ -36,8 +36,10 @@ import {
   buildBreadcrumbPayload,
   extractBomProductionMeta,
   formatBomNotesWithProduction,
+  isMaterialFlaggedForRestock,
   isMaterialFromProduction,
   markSupplierAsFromProduction,
+  markSupplierNeedsRestock,
   buildCsvReport,
   buildCustomerCreatePayload,
   buildDailyLogCreatePayload,
@@ -81,6 +83,7 @@ import {
   buildWorkspaceInviteCode,
   buildWorkspaceInvitePayload,
   classifyIngredientKind,
+  computeBomDeltaPlan,
   computeBomStockPlan,
   computeDailyLogFingerprint,
   computeDailyLogs,
@@ -2428,6 +2431,87 @@ test("From Production flag, BOM production history tag, shortage blocking, and F
   const csvRows = buildBomProductionCsvRows(summary);
   assert.equal(csvRows.length, 3); // header + 2 BOM rows
   assert.equal(csvRows[1][10], "From Production");
+});
+
+test("restock flag helpers and computeBomDeltaPlan handle schedule shortage blocking and batch recovery edits", () => {
+  // Flagging & clearing RESTOCK NEEDED tag idempotently within 120 chars
+  assert.equal(isMaterialFlaggedForRestock("Macro Grain Supply"), false);
+  const flagged = markSupplierNeedsRestock("Macro Grain Supply");
+  assert.equal(flagged, "Macro Grain Supply • RESTOCK NEEDED");
+  assert.equal(isMaterialFlaggedForRestock(flagged), true);
+  assert.equal(isMaterialFlaggedForRestock({ supplierName: flagged }), true);
+
+  // Idempotent when flagged again
+  assert.equal(markSupplierNeedsRestock(flagged), flagged);
+
+  // Clears cleanly
+  assert.equal(markSupplierNeedsRestock(flagged, true), "Macro Grain Supply");
+  assert.equal(isMaterialFlaggedForRestock(markSupplierNeedsRestock(flagged, true)), false);
+
+  // Empty supplier defaults gracefully
+  assert.equal(markSupplierNeedsRestock(""), "Raw Materials • RESTOCK NEEDED");
+  assert.equal(markSupplierNeedsRestock("", true), "Raw Materials");
+
+  // Enforces 120-char Firestore limit
+  const longFlagged = markSupplierNeedsRestock("S".repeat(140));
+  assert.ok(longFlagged.length <= 120);
+  assert.equal(isMaterialFlaggedForRestock(longFlagged), true);
+
+  const bom = {
+    id: "bom_fg_1",
+    productName: "Starter Feed",
+    section: "SAN ROQUE",
+    batchBaseKg: 1000,
+    lines: [
+      { materialId: "m_corn", materialName: "Corn", category: "Grains & Energy", inclusionPct: 60 },
+      { materialId: "m_soya", materialName: "Soya", category: "Protein", inclusionPct: 40 }
+    ]
+  };
+  const rawMaterials = [
+    { id: "m_corn", name: "Corn", category: "Grains & Energy", currentStockKg: 100 },
+    { id: "m_soya", name: "Soya", category: "Protein", currentStockKg: 30 }
+  ];
+
+  // Zero change is a no-op
+  const noop = computeBomDeltaPlan({ bom, oldWeightKg: 500, newWeightKg: 500, rawMaterials });
+  assert.equal(noop.hasChange, false);
+  assert.equal(noop.direction, "none");
+  assert.equal(noop.adjustments.length, 0);
+  assert.equal(noop.canApply, true);
+
+  // Small increase deducts extra stock cleanly
+  const incOk = computeBomDeltaPlan({ bom, oldWeightKg: 500, newWeightKg: 550, rawMaterials });
+  assert.equal(incOk.hasChange, true);
+  assert.equal(incOk.direction, "deduct");
+  assert.equal(incOk.deltaKg, 50);
+  assert.equal(incOk.hasMissingOrShort, false);
+  assert.equal(incOk.canApply, true);
+  assert.equal(incOk.adjustments[0].deductDeltaKg, 30);
+  assert.equal(incOk.adjustments[0].afterKg, 70);
+  assert.equal(incOk.adjustments[1].deductDeltaKg, 20);
+  assert.equal(incOk.adjustments[1].afterKg, 10);
+
+  // Large increase exceeding Soya stock blocks with "No stocks available"
+  const incShort = computeBomDeltaPlan({ bom, oldWeightKg: 500, newWeightKg: 600, rawMaterials });
+  assert.equal(incShort.direction, "deduct");
+  assert.equal(incShort.hasMissingOrShort, true);
+  assert.equal(incShort.canApply, false);
+  assert.equal(incShort.outOfStockStatus, "No stocks available");
+  assert.equal(incShort.shortages.length, 1);
+  assert.equal(incShort.shortages[0].materialName, "Soya");
+  assert.equal(incShort.shortages[0].shortageKg, 10);
+
+  // Decrease returns unused materials back to stock
+  const dec = computeBomDeltaPlan({ bom, oldWeightKg: 500, newWeightKg: 400, rawMaterials });
+  assert.equal(dec.hasChange, true);
+  assert.equal(dec.direction, "return");
+  assert.equal(dec.deltaKg, -100);
+  assert.equal(dec.hasMissingOrShort, false);
+  assert.equal(dec.canApply, true);
+  assert.equal(dec.adjustments[0].deductDeltaKg, -60);
+  assert.equal(dec.adjustments[0].afterKg, 160);
+  assert.equal(dec.adjustments[1].deductDeltaKg, -40);
+  assert.equal(dec.adjustments[1].afterKg, 70);
 });
 
 

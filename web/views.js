@@ -12,12 +12,14 @@ import {
   buildPlantReport,
   buildWorkspaceInviteCode,
   classifyIngredientKind,
+  computeBomStockPlan,
   computeDailyLogs,
   computeKpis,
   computeRawMaterialForecasts,
   effectiveDispatchWeightKg,
   extractBomProductionMeta,
   extractPlantFromWorkspaceName,
+  findMatchingBomForProduct,
   formatBags,
   formatKg,
   formatPlantWorkspaceName,
@@ -28,6 +30,7 @@ import {
   inferBomType,
   inferMaterialSector,
   inferMovementTag,
+  isMaterialFlaggedForRestock,
   isMaterialFromProduction,
   missingCatalogEntities,
   normalizePlantSectionTarget,
@@ -40,7 +43,7 @@ import {
   summarizeSelectedOrders,
   summarizeSelectedSkus,
   todayIsoDate
-} from "./operations.js?v=20261221d";
+} from "./operations.js?v=20261227a";
 
 function buildProductSectionMap(skus = []) {
   const map = new Map();
@@ -933,10 +936,33 @@ export function renderScheduleTab(state, activeRole) {
                 ? rows
                     .map((s) => {
                       const canMutate = activeRole.canWriteOperations && (s.status === "Scheduled" || s.status === "In Progress");
+                      const matchedBom = canMutate
+                        ? findMatchingBomForProduct(state.boms || [], s.productName, s.section, "FINISHED_GOODS")
+                        : null;
+                      const stockPlan = matchedBom
+                        ? computeBomStockPlan({
+                            bom: matchedBom,
+                            batchWeightKg: Number(s.expectedWeightKg || 0),
+                            rawMaterials: state.rawMaterials || [],
+                            addOutputToStock: false
+                          })
+                        : null;
+                      const hasShortage = Boolean(stockPlan?.hasMissingOrShort);
                       return `<tr>
                         <td>${escapeHtml(s.scheduledDate)}</td>
                         <td>${escapeHtml(s.section)}</td>
-                        <td><strong>${escapeHtml(s.productName)}</strong><div style="font-size:11px;color:var(--muted)">${escapeHtml(s.lineRemarks)}${s.linkedOrderCode ? ` • Order ${escapeHtml(s.linkedOrderCode)}` : ""}</div></td>
+                        <td>
+                          <strong>${escapeHtml(s.productName)}</strong>
+                          <div style="font-size:11px;color:var(--muted)">${escapeHtml(s.lineRemarks)}${s.linkedOrderCode ? ` • Order ${escapeHtml(s.linkedOrderCode)}` : ""}</div>
+                          ${
+                            hasShortage
+                              ? `<div style="margin-top:4px; display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                   <span class="pill pill-critical" style="padding:1px 7px; font-size:10px;">No stocks available</span>
+                                   <span style="font-size:11px; color:#b42318; font-weight:600;">${stockPlan.shortages.length} material(s) to restock</span>
+                                 </div>`
+                              : ""
+                          }
+                        </td>
                         <td>${s.targetBags} bags (${formatNum(s.expectedWeightKg, 0)} kg)</td>
                         <td>${statusPill(s.priority)}</td>
                         <td>${statusPill(s.status)}</td>
@@ -944,7 +970,12 @@ export function renderScheduleTab(state, activeRole) {
                           ${
                             canMutate
                               ? `${s.status === "Scheduled" ? `<button class="btn btn-sm" data-start-schedule="${escapeHtml(s.id)}">Start</button>` : ""}
-                                 <button class="btn btn-primary btn-sm" data-complete-schedule="${escapeHtml(s.id)}">Complete &amp; Log Batch</button>
+                                 ${
+                                   hasShortage
+                                     ? `<button class="btn btn-danger btn-sm" data-flag-schedule-restock="${escapeHtml(s.id)}">Flag Restock</button>
+                                        <button class="btn btn-sm" data-complete-schedule="${escapeHtml(s.id)}" title="Review shortages and restock status">No Stocks — Check</button>`
+                                     : `<button class="btn btn-primary btn-sm" data-complete-schedule="${escapeHtml(s.id)}">Complete &amp; Log Batch</button>`
+                                 }
                                  <button class="btn btn-sm" data-edit-schedule="${escapeHtml(s.id)}">Edit</button>
                                  <button class="btn btn-sm" data-cancel-schedule="${escapeHtml(s.id)}">Cancel</button>`
                               : ""
@@ -1279,12 +1310,14 @@ export function renderMaterialsTab(state, activeRole) {
                     .map((f) => {
                       const kindMeta = getIngredientKindMeta(f.material);
                       const fromProd = isMaterialFromProduction(f.material);
+                      const needsRestock = isMaterialFlaggedForRestock(f.material);
                       return `<tr>
                         <td>
                           <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                             <span class="pill ${kindMeta.pillClass}" style="padding:1px 7px; font-size:10px;">${escapeHtml(kindMeta.shortLabel)}</span>
                             <strong>${escapeHtml(f.material.name)}</strong>
                             ${fromProd ? `<span class="pill pill-prod" style="padding:1px 7px; font-size:10px;">From Production</span>` : ""}
+                            ${needsRestock ? `<span class="pill pill-critical" style="padding:1px 7px; font-size:10px;">RESTOCK NEEDED</span>` : ""}
                           </div>
                           <div style="font-size:11px;color:var(--muted); margin-top:2px;">${escapeHtml(f.sector.shortLabel)} • ${escapeHtml(f.movementTag)} • ${escapeHtml(f.material.category || "")} • Min ${formatNum(f.material.reorderThresholdKg, 0)} kg${f.material.lastRestockedDate ? ` • Updated ${escapeHtml(f.material.lastRestockedDate)}` : ""}</div>
                         </td>
