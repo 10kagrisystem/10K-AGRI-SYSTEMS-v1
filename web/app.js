@@ -797,7 +797,7 @@ async function persistDailyLogSnapshot(targetDate = todayIsoDate(), saveMode = "
       showToast(err?.message || "Failed to save Daily Log snapshot.");
     }
   }
-  render();
+  if (state.activeTab === "daily_log" || saveMode === "Manual") render();
 }
 
 function scheduleAutoSaveDailyLogs() {
@@ -2660,6 +2660,23 @@ function confirmDeleteSelectedSkus(skusToDelete = []) {
   });
 }
 
+function finishWriteInstantly(
+  writePromise,
+  { successMessage = "", errorMessage = "Failed to save changes.", breadcrumb = null, afterClose = null } = {}
+) {
+  closeModal();
+  if (afterClose) afterClose();
+  if (successMessage) showToast(successMessage);
+  Promise.resolve(writePromise)
+    .then(() => {
+      if (breadcrumb) logBreadcrumb(breadcrumb);
+    })
+    .catch((err) => {
+      console.warn("Firestore write failed:", err);
+      showToast(err?.message || errorMessage);
+    });
+}
+
 const modalActions = {
   showToast,
   downloadCsv(filename, rows) {
@@ -2886,20 +2903,24 @@ const modalActions = {
     const ownerId = state.activeWorkspaceOwnerId;
     try {
       if (existingSku) {
-        await updateDoc(
+        const writePromise = updateDoc(
           doc(db, "users", ownerId, "skus", existingSku.id),
           buildSkuUpdatePayload(input, serverTimestamp())
         );
-        closeModal();
-        showToast(`Updated SKU ${input.productName}.`);
-        logBreadcrumb({ category: "Inventory", action: "Updated SKU", details: input.productName, entityRef: existingSku.id, severity: "Success" });
+        finishWriteInstantly(writePromise, {
+          successMessage: `Updated SKU ${input.productName}.`,
+          errorMessage: "Failed to save SKU.",
+          breadcrumb: { category: "Inventory", action: "Updated SKU", details: input.productName, entityRef: existingSku.id, severity: "Success" }
+        });
       } else {
         const id = makeDocId("sku");
         const payload = buildSkuCreatePayload(ownerId, input, serverTimestamp());
-        await setDoc(doc(db, "users", ownerId, "skus", id), payload);
-        closeModal();
-        showToast(`Added SKU ${payload.productName}.`);
-        logBreadcrumb({ category: "Inventory", action: "Added SKU", details: payload.productName, entityRef: id, severity: "Success" });
+        const writePromise = setDoc(doc(db, "users", ownerId, "skus", id), payload);
+        finishWriteInstantly(writePromise, {
+          successMessage: `Added SKU ${payload.productName}.`,
+          errorMessage: "Failed to save SKU.",
+          breadcrumb: { category: "Inventory", action: "Added SKU", details: payload.productName, entityRef: id, severity: "Success" }
+        });
       }
     } catch (err) {
       showToast(err?.message || "Failed to save SKU.");
@@ -2990,25 +3011,25 @@ const modalActions = {
     try {
       if (existingOrder) {
         const ref = doc(db, "users", ownerId, "orders", existingOrder.id);
-        if (existingOrder.status === "Open" || existingOrder.status === "Partially Dispatched") {
-          await updateDoc(ref, buildOrderUpdatePayload(input, existingOrder.dispatchedWeightKg, serverTimestamp()));
-        } else {
-          const ops = [
-            {
-              type: "recreate",
-              ref,
-              data: buildOrderCreatePayload(
-                ownerId,
-                { ...existingOrder, ...input, dispatchedWeightKg: existingOrder.dispatchedWeightKg },
-                serverTimestamp()
-              )
-            }
-          ];
-          await commitOperationsInChunks(ops);
-        }
-        closeModal();
-        showToast(`Updated order ${existingOrder.orderCode}.`);
-        logBreadcrumb({ category: "Orders", action: "Updated Order", details: existingOrder.orderCode, entityRef: existingOrder.id, severity: "Success" });
+        const writePromise =
+          existingOrder.status === "Open" || existingOrder.status === "Partially Dispatched"
+            ? updateDoc(ref, buildOrderUpdatePayload(input, existingOrder.dispatchedWeightKg, serverTimestamp()))
+            : commitOperationsInChunks([
+                {
+                  type: "recreate",
+                  ref,
+                  data: buildOrderCreatePayload(
+                    ownerId,
+                    { ...existingOrder, ...input, dispatchedWeightKg: existingOrder.dispatchedWeightKg },
+                    serverTimestamp()
+                  )
+                }
+              ]);
+        finishWriteInstantly(writePromise, {
+          successMessage: `Updated order ${existingOrder.orderCode}.`,
+          errorMessage: "Failed to save order.",
+          breadcrumb: { category: "Orders", action: "Updated Order", details: existingOrder.orderCode, entityRef: existingOrder.id, severity: "Success" }
+        });
       } else if (Array.isArray(input?.items)) {
         const { baseOrderCode, orders, grandTotalKg } = buildMultipleOrdersCreatePayloads(
           ownerId,
@@ -3023,15 +3044,16 @@ const modalActions = {
         if (orders.length === 1) {
           const id = makeDocId("ord");
           const payload = orders[0];
-          await setDoc(doc(db, "users", ownerId, "orders", id), payload);
-          closeModal();
-          showToast(`Saved order ${payload.orderCode}.`);
-          logBreadcrumb({
-            category: "Orders",
-            action: "Created Order",
-            details: `${payload.orderCode} • ${payload.customer}`,
-            entityRef: id,
-            severity: "Success"
+          finishWriteInstantly(setDoc(doc(db, "users", ownerId, "orders", id), payload), {
+            successMessage: `Saved order ${payload.orderCode}.`,
+            errorMessage: "Failed to save order.",
+            breadcrumb: {
+              category: "Orders",
+              action: "Created Order",
+              details: `${payload.orderCode} • ${payload.customer}`,
+              entityRef: id,
+              severity: "Success"
+            }
           });
         } else {
           const ops = orders.map((payload) => ({
@@ -3039,24 +3061,26 @@ const modalActions = {
             ref: doc(db, "users", ownerId, "orders", makeDocId("ord")),
             data: payload
           }));
-          await commitOperationsInChunks(ops);
-          closeModal();
-          showToast(`Saved ${orders.length} order items under ${baseOrderCode} (${grandTotalKg.toLocaleString()} kg).`);
-          logBreadcrumb({
-            category: "Orders",
-            action: `Created ${orders.length} Order Items`,
-            details: `${baseOrderCode} • ${orders[0].customer} • ${grandTotalKg.toFixed(1)} kg total`,
-            entityRef: baseOrderCode,
-            severity: "Success"
+          finishWriteInstantly(commitOperationsInChunks(ops), {
+            successMessage: `Saved ${orders.length} order items under ${baseOrderCode} (${grandTotalKg.toLocaleString()} kg).`,
+            errorMessage: "Failed to save order.",
+            breadcrumb: {
+              category: "Orders",
+              action: `Created ${orders.length} Order Items`,
+              details: `${baseOrderCode} • ${orders[0].customer} • ${grandTotalKg.toFixed(1)} kg total`,
+              entityRef: baseOrderCode,
+              severity: "Success"
+            }
           });
         }
       } else {
         const id = makeDocId("ord");
         const payload = buildOrderCreatePayload(ownerId, input, serverTimestamp());
-        await setDoc(doc(db, "users", ownerId, "orders", id), payload);
-        closeModal();
-        showToast(`Saved order ${payload.orderCode}.`);
-        logBreadcrumb({ category: "Orders", action: "Created Order", details: `${payload.orderCode} • ${payload.customer}`, entityRef: id, severity: "Success" });
+        finishWriteInstantly(setDoc(doc(db, "users", ownerId, "orders", id), payload), {
+          successMessage: `Saved order ${payload.orderCode}.`,
+          errorMessage: "Failed to save order.",
+          breadcrumb: { category: "Orders", action: "Created Order", details: `${payload.orderCode} • ${payload.customer}`, entityRef: id, severity: "Success" }
+        });
       }
     } catch (err) {
       showToast(err?.message || "Failed to save order.");
@@ -3147,15 +3171,16 @@ const modalActions = {
         }
       }
 
-      await commitOperationsInChunks(ops);
-      closeModal();
-      showToast(existingDispatch ? `Updated dispatch ${cleanInput.drReference}.` : `Logged dispatch ${cleanInput.drReference}.`);
-      logBreadcrumb({
-        category: "Dispatch",
-        action: existingDispatch ? "Updated Dispatch" : "Logged Dispatch",
-        details: `${cleanInput.drReference} • ${cleanInput.customer} • ${cleanInput.productName}`,
-        entityRef: dispatchId,
-        severity: cleanInput.isHeld || cleanInput.returnConfirmed ? "Warning" : "Success"
+      finishWriteInstantly(commitOperationsInChunks(ops), {
+        successMessage: existingDispatch ? `Updated dispatch ${cleanInput.drReference}.` : `Logged dispatch ${cleanInput.drReference}.`,
+        errorMessage: "Failed to save dispatch.",
+        breadcrumb: {
+          category: "Dispatch",
+          action: existingDispatch ? "Updated Dispatch" : "Logged Dispatch",
+          details: `${cleanInput.drReference} • ${cleanInput.customer} • ${cleanInput.productName}`,
+          entityRef: dispatchId,
+          severity: cleanInput.isHeld || cleanInput.returnConfirmed ? "Warning" : "Success"
+        }
       });
     } catch (err) {
       showToast(err?.message || "Failed to save dispatch.");
@@ -3166,13 +3191,17 @@ const modalActions = {
     const ownerId = state.activeWorkspaceOwnerId;
     try {
       if (existingSchedule) {
-        await updateDoc(
-          doc(db, "users", ownerId, "schedules", existingSchedule.id),
-          buildScheduleUpdatePayload(input, serverTimestamp())
+        finishWriteInstantly(
+          updateDoc(
+            doc(db, "users", ownerId, "schedules", existingSchedule.id),
+            buildScheduleUpdatePayload(input, serverTimestamp())
+          ),
+          {
+            successMessage: `Updated schedule for ${existingSchedule.productName}.`,
+            errorMessage: "Failed to save schedule.",
+            breadcrumb: { category: "Schedule", action: "Updated Schedule", details: existingSchedule.productName, entityRef: existingSchedule.id, severity: "Success" }
+          }
         );
-        closeModal();
-        showToast(`Updated schedule for ${existingSchedule.productName}.`);
-        logBreadcrumb({ category: "Schedule", action: "Updated Schedule", details: existingSchedule.productName, entityRef: existingSchedule.id, severity: "Success" });
       } else if (Array.isArray(input?.items)) {
         const { schedules, totalBags } = buildMultipleSchedulesCreatePayloads(
           ownerId,
@@ -3187,15 +3216,16 @@ const modalActions = {
         if (schedules.length === 1) {
           const id = makeDocId("sch");
           const payload = schedules[0];
-          await setDoc(doc(db, "users", ownerId, "schedules", id), payload);
-          closeModal();
-          showToast(`Queued ${payload.targetBags} bags of ${payload.productName}.`);
-          logBreadcrumb({
-            category: "Schedule",
-            action: "Scheduled Milling Run",
-            details: `${payload.productName} (${payload.targetBags} bags)`,
-            entityRef: id,
-            severity: "Success"
+          finishWriteInstantly(setDoc(doc(db, "users", ownerId, "schedules", id), payload), {
+            successMessage: `Queued ${payload.targetBags} bags of ${payload.productName}.`,
+            errorMessage: "Failed to save schedule.",
+            breadcrumb: {
+              category: "Schedule",
+              action: "Scheduled Milling Run",
+              details: `${payload.productName} (${payload.targetBags} bags)`,
+              entityRef: id,
+              severity: "Success"
+            }
           });
         } else {
           const ops = schedules.map((payload) => ({
@@ -3203,24 +3233,26 @@ const modalActions = {
             ref: doc(db, "users", ownerId, "schedules", makeDocId("sch")),
             data: payload
           }));
-          await commitOperationsInChunks(ops);
-          closeModal();
-          showToast(`Queued ${schedules.length} milling runs (${totalBags.toLocaleString()} total bags).`);
-          logBreadcrumb({
-            category: "Schedule",
-            action: `Scheduled ${schedules.length} Milling Runs`,
-            details: `${schedules.length} feed products • ${totalBags} bags`,
-            entityRef: input.scheduledDate || todayIsoDate(),
-            severity: "Success"
+          finishWriteInstantly(commitOperationsInChunks(ops), {
+            successMessage: `Queued ${schedules.length} milling runs (${totalBags.toLocaleString()} total bags).`,
+            errorMessage: "Failed to save schedule.",
+            breadcrumb: {
+              category: "Schedule",
+              action: `Scheduled ${schedules.length} Milling Runs`,
+              details: `${schedules.length} feed products • ${totalBags} bags`,
+              entityRef: input.scheduledDate || todayIsoDate(),
+              severity: "Success"
+            }
           });
         }
       } else {
         const id = makeDocId("sch");
         const payload = buildScheduleCreatePayload(ownerId, input, serverTimestamp());
-        await setDoc(doc(db, "users", ownerId, "schedules", id), payload);
-        closeModal();
-        showToast(`Queued ${payload.targetBags} bags of ${payload.productName}.`);
-        logBreadcrumb({ category: "Schedule", action: "Scheduled Milling Run", details: `${payload.productName} (${payload.targetBags} bags)`, entityRef: id, severity: "Success" });
+        finishWriteInstantly(setDoc(doc(db, "users", ownerId, "schedules", id), payload), {
+          successMessage: `Queued ${payload.targetBags} bags of ${payload.productName}.`,
+          errorMessage: "Failed to save schedule.",
+          breadcrumb: { category: "Schedule", action: "Scheduled Milling Run", details: `${payload.productName} (${payload.targetBags} bags)`, entityRef: id, severity: "Success" }
+        });
       }
     } catch (err) {
       showToast(err?.message || "Failed to save schedule.");
@@ -3268,16 +3300,19 @@ const modalActions = {
         applyRecalcOrderOps(ops, ownerId, oid, simulatedDispatches);
       }
 
-      await commitOperationsInChunks(ops);
-      state.selectedOrderIds = new Set();
-      closeModal();
-      render();
-      showToast(`Logged ${items.length} dispatch(es) (${totalBags.toLocaleString()} bags).`);
-      logBreadcrumb({
-        category: "Dispatch",
-        action: "Batch Dispatched Orders",
-        details: `${items.length} order(s) • ${totalBags} bags`,
-        severity: "Success"
+      finishWriteInstantly(commitOperationsInChunks(ops), {
+        successMessage: `Logged ${items.length} dispatch(es) (${totalBags.toLocaleString()} bags).`,
+        errorMessage: "Failed to save bulk dispatches.",
+        afterClose: () => {
+          state.selectedOrderIds = new Set();
+          render();
+        },
+        breadcrumb: {
+          category: "Dispatch",
+          action: "Batch Dispatched Orders",
+          details: `${items.length} order(s) • ${totalBags} bags`,
+          severity: "Success"
+        }
       });
     } catch (err) {
       showToast(err?.message || "Failed to save bulk dispatches.");
@@ -3313,16 +3348,19 @@ const modalActions = {
         ops.push({ type: "set", ref: doc(db, "users", ownerId, "schedules", id), data: payload });
         totalBags += payload.targetBags;
       }
-      await commitOperationsInChunks(ops);
-      state.selectedOrderIds = new Set();
-      closeModal();
-      render();
-      showToast(`Queued ${runs.length} milling run(s) (${totalBags.toLocaleString()} bags).`);
-      logBreadcrumb({
-        category: "Schedule",
-        action: "Batch Scheduled Orders",
-        details: `${runs.length} SKU run(s) • ${totalBags} bags`,
-        severity: "Success"
+      finishWriteInstantly(commitOperationsInChunks(ops), {
+        successMessage: `Queued ${runs.length} milling run(s) (${totalBags.toLocaleString()} bags).`,
+        errorMessage: "Failed to queue grouped schedules.",
+        afterClose: () => {
+          state.selectedOrderIds = new Set();
+          render();
+        },
+        breadcrumb: {
+          category: "Schedule",
+          action: "Batch Scheduled Orders",
+          details: `${runs.length} SKU run(s) • ${totalBags} bags`,
+          severity: "Success"
+        }
       });
     } catch (err) {
       showToast(err?.message || "Failed to queue grouped schedules.");
@@ -3373,8 +3411,13 @@ const modalActions = {
       }
 
       if (ops.length) {
-        await commitOperationsInChunks(ops);
+        const previousMaterials = state.rawMaterials;
         state.rawMaterials = state.rawMaterials.map((m) => updatedMap.get(m.id) || m);
+        commitOperationsInChunks(ops).catch((err) => {
+          state.rawMaterials = previousMaterials;
+          render();
+          showToast(err?.message || "Failed to flag materials for restock.");
+        });
       }
 
       const summaryNames = [
@@ -3464,19 +3507,19 @@ const modalActions = {
         }
       }
 
-      await commitOperationsInChunks(ops);
-      closeModal();
-      showToast(
-        deductedCount > 0
-          ? `Completed run, logged ${batchPayload.bagsProduced} bags & deducted ${deductedCount} material(s) (${formatNum(deductedTotalKg, 1)} kg).`
-          : `Completed schedule and logged ${batchPayload.bagsProduced} bags.`
-      );
-      logBreadcrumb({
-        category: "Schedule",
-        action: "Completed Milling Run",
-        details: `${schedule.productName} (${batchPayload.bagsProduced} bags${deductedCount > 0 ? `, -${formatNum(deductedTotalKg, 1)} kg materials` : ""})`,
-        entityRef: schedule.id,
-        severity: "Success"
+      finishWriteInstantly(commitOperationsInChunks(ops), {
+        successMessage:
+          deductedCount > 0
+            ? `Completed run, logged ${batchPayload.bagsProduced} bags & deducted ${deductedCount} material(s) (${formatNum(deductedTotalKg, 1)} kg).`
+            : `Completed schedule and logged ${batchPayload.bagsProduced} bags.`,
+        errorMessage: "Failed to complete schedule.",
+        breadcrumb: {
+          category: "Schedule",
+          action: "Completed Milling Run",
+          details: `${schedule.productName} (${batchPayload.bagsProduced} bags${deductedCount > 0 ? `, -${formatNum(deductedTotalKg, 1)} kg materials` : ""})`,
+          entityRef: schedule.id,
+          severity: "Success"
+        }
       });
     } catch (err) {
       showToast(err?.message || "Failed to complete schedule.");
@@ -3571,15 +3614,16 @@ const modalActions = {
           }
         }
 
-        await commitOperationsInChunks(ops);
-        closeModal();
-        showToast(`Updated batch for ${input.productName}${deltaNote}.`);
-        logBreadcrumb({
-          category: "Recovery",
-          action: "Updated Batch",
-          details: `${input.productName} (${formatNum(existingBatch.actualRecoveredKg, 1)} → ${formatNum(updatePayload.actualRecoveredKg, 1)} kg${deltaNote})`,
-          entityRef: existingBatch.id,
-          severity: "Success"
+        finishWriteInstantly(commitOperationsInChunks(ops), {
+          successMessage: `Updated batch for ${input.productName}${deltaNote}.`,
+          errorMessage: "Failed to save batch.",
+          breadcrumb: {
+            category: "Recovery",
+            action: "Updated Batch",
+            details: `${input.productName} (${formatNum(existingBatch.actualRecoveredKg, 1)} → ${formatNum(updatePayload.actualRecoveredKg, 1)} kg${deltaNote})`,
+            entityRef: existingBatch.id,
+            severity: "Success"
+          }
         });
       } else {
         const id = makeDocId("bat");
@@ -3654,15 +3698,16 @@ const modalActions = {
           }
         }
 
-        await commitOperationsInChunks(ops);
-        closeModal();
-        showToast(`Logged ${payload.bagsProduced} bags of ${payload.productName}${deltaNote}.`);
-        logBreadcrumb({
-          category: "Recovery",
-          action: "Logged Batch",
-          details: `${payload.productName} (${payload.bagsProduced} bags${deltaNote})`,
-          entityRef: id,
-          severity: "Success"
+        finishWriteInstantly(commitOperationsInChunks(ops), {
+          successMessage: `Logged ${payload.bagsProduced} bags of ${payload.productName}${deltaNote}.`,
+          errorMessage: "Failed to save batch.",
+          breadcrumb: {
+            category: "Recovery",
+            action: "Logged Batch",
+            details: `${payload.productName} (${payload.bagsProduced} bags${deltaNote})`,
+            entityRef: id,
+            severity: "Success"
+          }
         });
       }
     } catch (err) {
@@ -3707,15 +3752,16 @@ const modalActions = {
         deltaNote = formatMaterialAdjustmentSummary(deltaOps);
       }
 
-      await commitOperationsInChunks(ops);
-      closeModal();
-      showToast(`Deleted batch ${batch.productName}${deltaNote}.`);
-      logBreadcrumb({
-        category: "Recovery",
-        action: "Deleted Batch",
-        details: `${batch.productName} (${batch.date}${deltaNote})`,
-        entityRef: batch.id,
-        severity: "Warning"
+      finishWriteInstantly(commitOperationsInChunks(ops), {
+        successMessage: `Deleted batch ${batch.productName}${deltaNote}.`,
+        errorMessage: "Failed to delete batch.",
+        breadcrumb: {
+          category: "Recovery",
+          action: "Deleted Batch",
+          details: `${batch.productName} (${batch.date}${deltaNote})`,
+          entityRef: batch.id,
+          severity: "Warning"
+        }
       });
     } catch (err) {
       showToast(err?.message || "Failed to delete batch.");
@@ -3748,20 +3794,23 @@ const modalActions = {
     const ownerId = state.activeWorkspaceOwnerId;
     try {
       if (existingMat) {
-        await updateDoc(
+        const writePromise = updateDoc(
           doc(db, "users", ownerId, "raw_materials", existingMat.id),
           buildRawMaterialUpdatePayload(input, serverTimestamp())
         );
-        closeModal();
-        showToast(`Updated ${input.name}.`);
-        logBreadcrumb({ category: "Inventory", action: "Updated Raw Material", details: input.name, entityRef: existingMat.id, severity: "Success" });
+        finishWriteInstantly(writePromise, {
+          successMessage: `Updated ${input.name}.`,
+          errorMessage: "Failed to save raw material.",
+          breadcrumb: { category: "Inventory", action: "Updated Raw Material", details: input.name, entityRef: existingMat.id, severity: "Success" }
+        });
       } else {
         const id = makeDocId("raw");
         const payload = buildRawMaterialCreatePayload(ownerId, input, serverTimestamp());
-        await setDoc(doc(db, "users", ownerId, "raw_materials", id), payload);
-        closeModal();
-        showToast(`Added raw material ${payload.name}.`);
-        logBreadcrumb({ category: "Inventory", action: "Added Raw Material", details: payload.name, entityRef: id, severity: "Success" });
+        finishWriteInstantly(setDoc(doc(db, "users", ownerId, "raw_materials", id), payload), {
+          successMessage: `Added raw material ${payload.name}.`,
+          errorMessage: "Failed to save raw material.",
+          breadcrumb: { category: "Inventory", action: "Added Raw Material", details: payload.name, entityRef: id, severity: "Success" }
+        });
       }
     } catch (err) {
       showToast(err?.message || "Failed to save raw material.");
@@ -3785,19 +3834,18 @@ const modalActions = {
         },
         serverTimestamp()
       );
-      await updateDoc(doc(db, "users", ownerId, "raw_materials", mat.id), upd);
-      closeModal();
-      showToast(
-        clearedRestock
+      finishWriteInstantly(updateDoc(doc(db, "users", ownerId, "raw_materials", mat.id), upd), {
+        successMessage: clearedRestock
           ? `${mat.name} restocked to ${formatNum(newStock, 1)} kg (restock flag cleared).`
-          : `${mat.name} updated to ${formatNum(newStock, 1)} kg.`
-      );
-      logBreadcrumb({
-        category: "Inventory",
-        action: deltaKg >= 0 ? "Restocked Raw Material" : "Consumed Raw Material",
-        details: `${mat.name}: ${deltaKg >= 0 ? "+" : ""}${deltaKg} kg${clearedRestock ? " • Restock flag cleared" : ""}`,
-        entityRef: mat.id,
-        severity: "Success"
+          : `${mat.name} updated to ${formatNum(newStock, 1)} kg.`,
+        errorMessage: "Failed to update stock.",
+        breadcrumb: {
+          category: "Inventory",
+          action: deltaKg >= 0 ? "Restocked Raw Material" : "Consumed Raw Material",
+          details: `${mat.name}: ${deltaKg >= 0 ? "+" : ""}${deltaKg} kg${clearedRestock ? " • Restock flag cleared" : ""}`,
+          entityRef: mat.id,
+          severity: "Success"
+        }
       });
     } catch (err) {
       showToast(err?.message || "Failed to update stock.");
@@ -3809,14 +3857,19 @@ const modalActions = {
     try {
       const id = makeDocId("raw");
       const payload = buildRawMaterialCreatePayload(ownerId, input, serverTimestamp());
-      await setDoc(doc(db, "users", ownerId, "raw_materials", id), payload);
       const created = { id, ...payload };
       if (!state.rawMaterials.some((m) => String(m.name || "").trim().toLowerCase() === created.name.toLowerCase())) {
         state.rawMaterials = [...state.rawMaterials, created].sort((a, b) => (a.name || "").localeCompare(b.name || ""));
       }
       window.dispatchEvent(new CustomEvent("10k:rawMaterialsUpdated"));
       showToast(`Added raw material ${payload.name} (synced for current & future BOMs).`);
-      logBreadcrumb({ category: "Inventory", action: "Added Raw Material via BOM", details: payload.name, entityRef: id, severity: "Success" });
+      setDoc(doc(db, "users", ownerId, "raw_materials", id), payload)
+        .then(() => {
+          logBreadcrumb({ category: "Inventory", action: "Added Raw Material via BOM", details: payload.name, entityRef: id, severity: "Success" });
+        })
+        .catch((err) => {
+          showToast(err?.message || "Failed to add raw material.");
+        });
       return created;
     } catch (err) {
       showToast(err?.message || "Failed to add raw material.");
@@ -3875,7 +3928,6 @@ const modalActions = {
       }
 
       if (rawOps.length > 0) {
-        await commitOperationsInChunks(rawOps);
         state.rawMaterials = [...state.rawMaterials, ...createdRecords].sort((a, b) =>
           (a.name || "").localeCompare(b.name || "")
         );
@@ -3894,28 +3946,39 @@ const modalActions = {
       const resolvedInput = { ...input, bomType, lines: resolvedLines, prodMeta: preservedProdMeta };
 
       if (existingBom?.id) {
-        await updateDoc(
-          doc(db, "users", ownerId, "boms", existingBom.id),
-          buildBomUpdatePayload(resolvedInput, serverTimestamp())
-        );
-        closeModal();
-        showToast(
-          rawOps.length
+        const allOps = [
+          ...rawOps,
+          {
+            type: "update",
+            ref: doc(db, "users", ownerId, "boms", existingBom.id),
+            data: buildBomUpdatePayload(resolvedInput, serverTimestamp())
+          }
+        ];
+        finishWriteInstantly(commitOperationsInChunks(allOps), {
+          successMessage: rawOps.length
             ? `Updated ${bomMeta.label} for ${resolvedInput.productName} & synced ${rawOps.length} material(s).`
-            : `Updated ${bomMeta.label} for ${resolvedInput.productName}.`
-        );
-        logBreadcrumb({ category: "Inventory", action: `Updated ${bomMeta.label}`, details: resolvedInput.productName, entityRef: existingBom.id, severity: "Success" });
+            : `Updated ${bomMeta.label} for ${resolvedInput.productName}.`,
+          errorMessage: "Failed to save BOM.",
+          breadcrumb: { category: "Inventory", action: `Updated ${bomMeta.label}`, details: resolvedInput.productName, entityRef: existingBom.id, severity: "Success" }
+        });
       } else {
         const id = makeDocId("bom");
         const payload = buildBomCreatePayload(ownerId, resolvedInput, serverTimestamp());
-        await setDoc(doc(db, "users", ownerId, "boms", id), payload);
-        closeModal();
-        showToast(
-          rawOps.length
+        const allOps = [
+          ...rawOps,
+          {
+            type: "set",
+            ref: doc(db, "users", ownerId, "boms", id),
+            data: payload
+          }
+        ];
+        finishWriteInstantly(commitOperationsInChunks(allOps), {
+          successMessage: rawOps.length
             ? `Created ${bomMeta.label} for ${payload.productName} & synced ${rawOps.length} material(s).`
-            : `Created ${bomMeta.label} for ${payload.productName}.`
-        );
-        logBreadcrumb({ category: "Inventory", action: `Created ${bomMeta.label}`, details: payload.productName, entityRef: id, severity: "Success" });
+            : `Created ${bomMeta.label} for ${payload.productName}.`,
+          errorMessage: "Failed to save BOM.",
+          breadcrumb: { category: "Inventory", action: `Created ${bomMeta.label}`, details: payload.productName, entityRef: id, severity: "Success" }
+        });
       }
     } catch (err) {
       showToast(err?.message || "Failed to save BOM.");
@@ -4000,24 +4063,22 @@ const modalActions = {
         return;
       }
 
-      await commitOperationsInChunks(ops);
-      closeModal();
-
       const outText =
         plan.output && plan.output.shouldAdd
           ? ` • +${formatNum(plan.output.netOutputKg, 1)} kg ${plan.bomMeta.shortLabel} added (From Production)`
           : loggedBatchId
             ? ` • Finished Goods batch logged`
             : "";
-      showToast(
-        `Produced ${formatNum(plan.batchWeightKg, 1)} kg of ${bom.productName}: deducted ${stockOps.deductedCount} material(s) (${formatNum(stockOps.deductedTotalKg, 1)} kg)${outText}.`
-      );
-      logBreadcrumb({
-        category: "Inventory",
-        action: `Produced ${plan.bomMeta.label}`,
-        details: `${bom.productName} | Output: ${formatNum(netOutputKg, 2)} kg | Batch: ${formatNum(plan.batchWeightKg, 2)} kg | Deducted: ${formatNum(stockOps.deductedTotalKg, 2)} kg | Date: ${dateStr}`,
-        entityRef: bom.id || loggedBatchId,
-        severity: "Success"
+      finishWriteInstantly(commitOperationsInChunks(ops), {
+        successMessage: `Produced ${formatNum(plan.batchWeightKg, 1)} kg of ${bom.productName}: deducted ${stockOps.deductedCount} material(s) (${formatNum(stockOps.deductedTotalKg, 1)} kg)${outText}.`,
+        errorMessage: "Failed to produce BOM batch.",
+        breadcrumb: {
+          category: "Inventory",
+          action: `Produced ${plan.bomMeta.label}`,
+          details: `${bom.productName} | Output: ${formatNum(netOutputKg, 2)} kg | Batch: ${formatNum(plan.batchWeightKg, 2)} kg | Deducted: ${formatNum(stockOps.deductedTotalKg, 2)} kg | Date: ${dateStr}`,
+          entityRef: bom.id || loggedBatchId,
+          severity: "Success"
+        }
       });
     } catch (err) {
       showToast(err?.message || "Failed to produce BOM batch.");
@@ -4028,20 +4089,25 @@ const modalActions = {
     const ownerId = state.activeWorkspaceOwnerId;
     try {
       if (existingItem) {
-        await updateDoc(
-          doc(db, "users", ownerId, "reprocess_items", existingItem.id),
-          buildReprocessUpdatePayload(input, serverTimestamp())
+        finishWriteInstantly(
+          updateDoc(
+            doc(db, "users", ownerId, "reprocess_items", existingItem.id),
+            buildReprocessUpdatePayload(input, serverTimestamp())
+          ),
+          {
+            successMessage: `Updated reprocess item (${input.status}).`,
+            errorMessage: "Failed to save reprocess item.",
+            breadcrumb: { category: "Reprocess", action: "Updated Reprocess Item", details: `${input.productName} • ${input.status}`, entityRef: existingItem.id, severity: "Success" }
+          }
         );
-        closeModal();
-        showToast(`Updated reprocess item (${input.status}).`);
-        logBreadcrumb({ category: "Reprocess", action: "Updated Reprocess Item", details: `${input.productName} • ${input.status}`, entityRef: existingItem.id, severity: "Success" });
       } else {
         const id = makeDocId("rep");
         const payload = buildReprocessCreatePayload(ownerId, input, serverTimestamp());
-        await setDoc(doc(db, "users", ownerId, "reprocess_items", id), payload);
-        closeModal();
-        showToast(`Logged reprocess item for ${payload.productName}.`);
-        logBreadcrumb({ category: "Reprocess", action: "Logged Reprocess Item", details: `${payload.productName} (${payload.returnedBags} b)`, entityRef: id, severity: "Warning" });
+        finishWriteInstantly(setDoc(doc(db, "users", ownerId, "reprocess_items", id), payload), {
+          successMessage: `Logged reprocess item for ${payload.productName}.`,
+          errorMessage: "Failed to save reprocess item.",
+          breadcrumb: { category: "Reprocess", action: "Logged Reprocess Item", details: `${payload.productName} (${payload.returnedBags} b)`, entityRef: id, severity: "Warning" }
+        });
       }
     } catch (err) {
       showToast(err?.message || "Failed to save reprocess item.");
@@ -4052,20 +4118,25 @@ const modalActions = {
     const ownerId = state.activeWorkspaceOwnerId;
     try {
       if (existingCustomer) {
-        await updateDoc(
-          doc(db, "users", ownerId, "customers", existingCustomer.id),
-          buildCustomerUpdatePayload(input, serverTimestamp())
+        finishWriteInstantly(
+          updateDoc(
+            doc(db, "users", ownerId, "customers", existingCustomer.id),
+            buildCustomerUpdatePayload(input, serverTimestamp())
+          ),
+          {
+            successMessage: `Updated customer ${input.name}.`,
+            errorMessage: "Failed to save customer.",
+            breadcrumb: { category: "Customers", action: "Updated Customer", details: input.name, entityRef: existingCustomer.id, severity: "Success" }
+          }
         );
-        closeModal();
-        showToast(`Updated customer ${input.name}.`);
-        logBreadcrumb({ category: "Customers", action: "Updated Customer", details: input.name, entityRef: existingCustomer.id, severity: "Success" });
       } else {
         const id = makeDocId("cust");
         const payload = buildCustomerCreatePayload(ownerId, input, serverTimestamp());
-        await setDoc(doc(db, "users", ownerId, "customers", id), payload);
-        closeModal();
-        showToast(`Added customer ${payload.name}.`);
-        logBreadcrumb({ category: "Customers", action: "Added Customer", details: payload.name, entityRef: id, severity: "Success" });
+        finishWriteInstantly(setDoc(doc(db, "users", ownerId, "customers", id), payload), {
+          successMessage: `Added customer ${payload.name}.`,
+          errorMessage: "Failed to save customer.",
+          breadcrumb: { category: "Customers", action: "Added Customer", details: payload.name, entityRef: id, severity: "Success" }
+        });
       }
     } catch (err) {
       showToast(err?.message || "Failed to save customer.");
