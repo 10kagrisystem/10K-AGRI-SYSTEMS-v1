@@ -36,24 +36,26 @@ import {
   getBomTypeMeta,
   getConfiguredWorkspacePlants,
   getIngredientKindMeta,
+  getMaterialSectorBadgeMeta,
   inferBomType,
   inferMaterialSector,
   inferMovementTag,
   isMaterialFlaggedForRestock,
   isMaterialFromProduction,
+  normalizeCustomMaterialAdjustments,
   parseBulkSkuCsv,
   resolveWorkspacePlants,
   sanitizePlantName,
   stripBomTypeTag,
   todayIsoDate,
   validateSelectiveResetInput
-} from "./operations.js?v=20261227a";
+} from "./operations.js?v=20261227b";
 import {
   canvasToBlob,
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261227a";
+} from "./snapshot.js?v=20261227b";
 
 function getPlantOptions(state, currentValue = "") {
   const base = resolveWorkspacePlants(state || {});
@@ -2443,7 +2445,7 @@ export function openScheduleModal(state, { schedule = null, prefillSku = null, p
 
 function renderBomDeductionPreviewHtml(bom, batchKg, rawMaterials, checkboxName = "deductFromBom", checked = true, { showFlagButton = true } = {}) {
   if (!bom) {
-    return `<div style="font-size:11.5px; color:var(--muted); padding:6px 10px; border:1px dashed var(--border); border-radius:8px;">No matching Finished Goods BOM saved for this product yet. Raw materials stock will not be auto-deducted.</div>`;
+    return `<div style="font-size:11.5px; color:var(--muted); padding:6px 10px; border:1px dashed var(--border); border-radius:8px;">No matching BOM formula saved for this product yet. You can still review or manually add materials in the next popup.</div>`;
   }
   const plan = computeBomStockPlan({ bom, batchWeightKg: Math.max(0.1, Number(batchKg || 1)), rawMaterials });
   const rowsHtml = plan.deductions
@@ -2495,7 +2497,7 @@ function renderBomDeductionPreviewHtml(bom, batchKg, rawMaterials, checkboxName 
     <div class="bom-deduct-box ${plan.hasMissingOrShort ? "has-warning" : ""}" style="display:grid; gap:8px;">
       <label style="display:flex; align-items:center; gap:8px; margin:0; font-size:12.5px; font-weight:700; cursor:pointer;">
         <input type="checkbox" name="${escapeAttr(checkboxName)}" ${checked ? "checked" : ""} />
-        <span>Deduct ${plan.matchedCount} matched BOM ingredient(s) from Materials stock (${formatKg(plan.totalRequiredKg)} kg total)</span>
+        <span>Deduct ${plan.matchedCount} matched <span class="pill ${plan.bomMeta.pillClass}" style="padding:1px 6px; font-size:9.5px;">${escapeAttr(plan.bomMeta.label)}</span> ingredient(s) from Materials stock (${formatKg(plan.totalRequiredKg)} kg total)</span>
       </label>
       ${blockedBanner}
       <div class="table-wrap" style="max-height:200px; overflow-y:auto;">
@@ -2510,17 +2512,18 @@ function renderBomDeductionPreviewHtml(bom, batchKg, rawMaterials, checkboxName 
 
 function renderBomDeltaPreviewHtml(bom, oldWeightKg, newWeightKg, rawMaterials, checked = true) {
   if (!bom) {
-    return `<div style="font-size:11.5px; color:var(--muted); padding:6px 10px; border:1px dashed var(--border); border-radius:8px;">No matching Finished Goods BOM saved for this product. Editing recovered kg will not auto-adjust raw materials.</div>`;
+    return `<div style="font-size:11.5px; color:var(--muted); padding:6px 10px; border:1px dashed var(--border); border-radius:8px;">No matching BOM formula saved for this product. You can still review or manually add materials in the next popup.</div>`;
   }
+  const bomMeta = getBomTypeMeta(inferBomType(bom));
   const deltaPlan = computeBomDeltaPlan({ bom, oldWeightKg, newWeightKg, rawMaterials });
   if (!deltaPlan.hasChange) {
     return `
       <div class="bom-deduct-box" style="display:grid; gap:4px;">
         <label style="display:flex; align-items:center; gap:8px; margin:0; font-size:12.5px; font-weight:700; cursor:pointer;">
           <input type="checkbox" name="syncMaterialsDelta" ${checked ? "checked" : ""} />
-          <span>Automatically adjust raw materials stock if Recovered kg changes</span>
+          <span>Automatically adjust <span class="pill ${bomMeta.pillClass}" style="padding:1px 6px; font-size:9.5px;">${escapeAttr(bomMeta.label)}</span> materials if Recovered kg changes</span>
         </label>
-        <div style="font-size:11.5px; color:var(--muted);">Currently unchanged (${formatKg(oldWeightKg)} kg). Edit Recovered kg to deduct extra materials or return unused stock.</div>
+        <div style="font-size:11.5px; color:var(--muted);">Currently unchanged (${formatKg(oldWeightKg)} kg). Edit Recovered kg or adjust materials directly in the confirmation popup.</div>
       </div>
     `;
   }
@@ -2571,7 +2574,7 @@ function renderBomDeltaPreviewHtml(bom, oldWeightKg, newWeightKg, rawMaterials, 
         <input type="checkbox" name="syncMaterialsDelta" ${checked ? "checked" : ""} />
         <span>${isDeduct ? `Deduct extra materials for +${formatKg(deltaPlan.deltaKg)} kg recovered` : `Return unused materials for ${formatKg(deltaPlan.deltaKg)} kg recovered`} (${deltaPlan.matchedCount} matched)</span>
       </label>
-      <div style="font-size:11.5px; color:var(--muted);">Previous: <strong>${formatKg(oldWeightKg)} kg</strong> → New: <strong>${formatKg(newWeightKg)} kg</strong></div>
+      <div style="font-size:11.5px; color:var(--muted);">Previous: <strong>${formatKg(oldWeightKg)} kg</strong> → New: <strong>${formatKg(newWeightKg)} kg</strong> • Formula: <span class="pill ${bomMeta.pillClass}" style="padding:1px 6px; font-size:9.5px;">${escapeAttr(bomMeta.label)}</span></div>
       ${blockedBanner}
       <div class="table-wrap" style="max-height:200px; overflow-y:auto;">
         <table>
@@ -2581,6 +2584,401 @@ function renderBomDeltaPreviewHtml(bom, oldWeightKg, newWeightKg, rawMaterials, 
       </div>
     </div>
   `;
+}
+
+function buildEditableMaterialRowsFromSource(items = []) {
+  return (Array.isArray(items) ? items : [])
+    .map((item) => {
+      const direction =
+        item?.direction === "deduct" || item?.direction === "return"
+          ? item.direction
+          : Number(item?.deductDeltaKg || 0) < 0
+            ? "return"
+            : "deduct";
+      const qtyKg =
+        item?.qtyKg !== undefined
+          ? Math.max(0, Number(item.qtyKg || 0))
+          : Math.max(0, Math.abs(Number(item?.deductDeltaKg ?? item?.requiredKg ?? 0)));
+      return {
+        materialId: String(item?.materialId || item?.material?.id || "").trim(),
+        materialName: String(item?.materialName || item?.material?.name || "").trim(),
+        category: String(item?.category || item?.material?.category || "").trim(),
+        direction,
+        qtyKg: Number(qtyKg.toFixed(2))
+      };
+    })
+    .filter((r) => (r.materialId || r.materialName) && r.qtyKg >= 0);
+}
+
+export function openBatchMaterialConfirmModal({
+  mode = "add", // "add" | "edit" | "delete"
+  batchSummary = {},
+  matchedBom = null,
+  initialItems = [],
+  defaultApplyChecked = true,
+  state = null,
+  actions = {},
+  onConfirm,
+  onBack = null
+} = {}) {
+  const rawMaterials = [...(state?.rawMaterials || [])].sort((a, b) =>
+    String(a.name || "").localeCompare(String(b.name || ""))
+  );
+  const formulaSeed = buildEditableMaterialRowsFromSource(initialItems);
+  let rows = formulaSeed.map((r) => ({ ...r }));
+  let applyChanges = Boolean(defaultApplyChecked && (rows.length > 0 || mode !== "delete" || matchedBom));
+  if (mode === "delete" && !rows.length && !matchedBom) applyChanges = false;
+
+  const isDelete = mode === "delete";
+  const isEdit = mode === "edit";
+  const titleText = isDelete
+    ? `Confirm Delete & Material Return • ${batchSummary.productName || "Batch"}`
+    : isEdit
+      ? `Confirm Batch Edit & Material Changes • ${batchSummary.productName || "Batch"}`
+      : `Confirm New Batch & Material Deduction • ${batchSummary.productName || "Batch"}`;
+
+  const actionVerb = isDelete
+    ? "deleting this production batch"
+    : isEdit
+      ? "saving changes to this production batch"
+      : "adding this new production batch";
+
+  const bomMeta = matchedBom ? getBomTypeMeta(inferBomType(matchedBom)) : null;
+
+  const renderMaterialSelectOptions = (selectedId, selectedName) => {
+    const matchedExisting = rawMaterials.some(
+      (m) =>
+        (selectedId && m.id === selectedId) ||
+        (selectedName && String(m.name || "").trim().toLowerCase() === selectedName.toLowerCase())
+    );
+    const missingOpt =
+      !matchedExisting && selectedName
+        ? `<option value="__missing__:${escapeAttr(selectedName)}" selected>[Missing] ${escapeAttr(selectedName)} (0.00 kg)</option>`
+        : "";
+    return `${missingOpt}${rawMaterials
+      .map((m) => {
+        const isSel =
+          (selectedId && m.id === selectedId) ||
+          (!selectedId &&
+            selectedName &&
+            String(m.name || "").trim().toLowerCase() === selectedName.toLowerCase());
+        const km = getIngredientKindMeta(m);
+        return `<option value="${escapeAttr(m.id)}" ${isSel ? "selected" : ""}>[${escapeAttr(km.shortLabel)}] ${escapeAttr(m.name)} (${formatKg(m.currentStockKg)} kg)</option>`;
+      })
+      .join("")}`;
+  };
+
+  openModal(
+    titleText,
+    `
+      <div id="bmc-root" style="display:grid; gap:12px;">
+        <div style="padding:10px 12px; border-radius:10px; background:${isDelete ? "#fef2f2" : "#fffbeb"}; border:1px solid ${isDelete ? "#fca5a5" : "#fcd34d"}; color:${isDelete ? "#991b1b" : "#92400e"}; font-size:12.5px; display:grid; gap:4px;">
+          <strong>Are you sure you want to change these materials?</strong>
+          <div>Review the materials affected by ${actionVerb}. You can edit the material, switch <em>Reduce (-)</em> / <em>Add Back (+)</em>, change the kg amount, remove items, or add extra materials before confirming.</div>
+        </div>
+
+        <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; font-size:12px; padding:8px 12px; border:1px solid var(--border); border-radius:10px; background:#f8fafc;">
+          <span><strong>Product:</strong> ${escapeAttr(batchSummary.productName || "—")}</span>
+          <span>• <strong>Plant:</strong> ${escapeAttr(batchSummary.section || "—")}</span>
+          <span>• <strong>Date:</strong> ${escapeAttr(batchSummary.date || todayIsoDate())}</span>
+          <span>• <strong>Bags:</strong> ${escapeAttr(batchSummary.bagsProduced || 0)}</span>
+          <span>• <strong>Recovered:</strong> ${formatKg(batchSummary.actualRecoveredKg || 0)} kg</span>
+          ${
+            bomMeta
+              ? `<span class="pill ${bomMeta.pillClass}" style="font-size:10px;">Formula: ${escapeAttr(bomMeta.label)}</span>`
+              : `<span class="pill pill-neutral" style="font-size:10px;">No Formula Matched</span>`
+          }
+        </div>
+
+        <label style="display:flex; align-items:center; gap:8px; margin:0; font-size:13px; font-weight:700; cursor:pointer;">
+          <input type="checkbox" id="bmc-apply-toggle" ${applyChanges ? "checked" : ""} />
+          <span>Apply these material stock changes to Raw Materials</span>
+        </label>
+
+        <div id="bmc-body" style="display:grid; gap:10px;"></div>
+
+        <div style="display:flex; gap:8px; justify-content:space-between; align-items:center; flex-wrap:wrap; margin-top:4px;">
+          <div>
+            ${onBack ? `<button type="button" id="bmc-back-btn" class="btn btn-sm">← Back to Edit Batch</button>` : ""}
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" id="bmc-cancel-btn" class="btn btn-sm">Cancel</button>
+            <button type="button" id="bmc-confirm-btn" class="btn ${isDelete ? "btn-danger" : "btn-primary"}"></button>
+          </div>
+        </div>
+      </div>
+    `,
+    (root) => {
+      root.querySelector(".modal")?.classList.add("modal-wide");
+      const applyToggle = root.querySelector("#bmc-apply-toggle");
+      const bodyEl = root.querySelector("#bmc-body");
+      const confirmBtn = root.querySelector("#bmc-confirm-btn");
+      const cancelBtn = root.querySelector("#bmc-cancel-btn");
+      const backBtn = root.querySelector("#bmc-back-btn");
+
+      const updateSummaryAndButtons = () => {
+        const currentNorm = normalizeCustomMaterialAdjustments(
+          applyChanges ? rows : [],
+          rawMaterials
+        );
+        const isBlocked = applyChanges && currentNorm.hasMissingOrShort;
+
+        const summaryEl = bodyEl.querySelector("#bmc-summary-strip");
+        if (summaryEl) {
+          summaryEl.innerHTML = applyChanges
+            ? `
+              <span class="pill ${currentNorm.deductedCount ? "pill-warn" : "pill-neutral"}" style="font-size:11px;">
+                Reduce: ${currentNorm.deductedCount} item(s) (-${formatKg(currentNorm.totalDeltaDeductedKg)} kg)
+              </span>
+              <span class="pill ${currentNorm.returnedCount ? "pill-healthy" : "pill-neutral"}" style="font-size:11px;">
+                Add Back: ${currentNorm.returnedCount} item(s) (+${formatKg(currentNorm.totalDeltaReturnedKg)} kg)
+              </span>
+              ${
+                currentNorm.hasMissingOrShort
+                  ? `<span class="pill pill-critical" style="font-size:11px;">No stocks available (${currentNorm.shortages.length} short)</span>`
+                  : ""
+              }
+            `
+            : `<span style="font-size:12px; color:var(--muted);">Material stock changes are turned off. Only the production batch record will be ${isDelete ? "deleted" : isEdit ? "updated" : "added"}.</span>`;
+        }
+
+        const bannerEl = bodyEl.querySelector("#bmc-blocked-banner");
+        if (bannerEl) {
+          if (isBlocked) {
+            bannerEl.innerHTML = `
+              <div style="padding:8px 10px; border-radius:8px; background:#fef2f2; border:1px solid #fca5a5; color:#991b1b; font-size:12px; display:grid; gap:6px;">
+                <div><strong>No stocks available — Cannot push through.</strong> Reduce the qty below stock on hand, remove the short row, or flag these item(s) for restock:</div>
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                  ${currentNorm.shortages
+                    .map(
+                      (s) =>
+                        `<span class="pill pill-critical" style="font-size:10px;">${escapeAttr(s.materialName)}: ${s.missingInInventory ? "0 kg on hand" : `${formatKg(s.beforeKg)} / ${formatKg(s.deductDeltaKg)} kg`}</span>`
+                    )
+                    .join("")}
+                </div>
+                <div><button type="button" class="btn btn-danger btn-sm" id="bmc-flag-restock-btn">Flag Out-of-Stock Items for Restock</button></div>
+              </div>
+            `;
+            bannerEl.querySelector("#bmc-flag-restock-btn")?.addEventListener("click", async () => {
+              if (!actions.flagMaterialsForRestock) return;
+              await actions.flagMaterialsForRestock(
+                currentNorm.shortages,
+                `Batch ${mode} ${batchSummary.productName || ""}`,
+                batchSummary.id || ""
+              );
+              renderBody();
+            });
+          } else {
+            bannerEl.innerHTML = "";
+          }
+        }
+
+        bodyEl.querySelectorAll("tr[data-bmc-row]").forEach((tr) => {
+          const idx = Number(tr.dataset.bmcRow);
+          const r = rows[idx];
+          if (!r) return;
+          const rowNorm = normalizeCustomMaterialAdjustments([r], rawMaterials);
+          const mat =
+            (r.materialId && rawMaterials.find((m) => m.id === r.materialId)) ||
+            (r.materialName &&
+              rawMaterials.find(
+                (m) => String(m.name || "").trim().toLowerCase() === r.materialName.toLowerCase()
+              )) ||
+            null;
+          const beforeKg = mat ? Number(mat.currentStockKg || 0) : 0;
+          const qty = Math.max(0, Number(r.qtyKg || 0));
+          const signedDelta = r.direction === "return" ? -qty : qty;
+          const afterKg = mat ? Number(Math.max(0, beforeKg - signedDelta).toFixed(2)) : 0;
+          const isShort = rowNorm.hasMissingOrShort;
+
+          tr.style.background = isShort ? "#fef2f2" : "";
+          const stockCell = tr.querySelector("[data-bmc-stock]");
+          if (stockCell) {
+            stockCell.innerHTML = mat
+              ? `<strong>${formatKg(beforeKg)}</strong> → <strong style="color:${isShort ? "#b42318" : r.direction === "return" ? "#047857" : "#111827"};">${formatKg(afterKg)} kg</strong>`
+              : `<span style="color:#b42318; font-weight:600;">Not in inventory</span>`;
+          }
+          const statusCell = tr.querySelector("[data-bmc-status]");
+          if (statusCell) {
+            statusCell.innerHTML =
+              qty <= 0.005
+                ? `<span class="pill pill-neutral" style="font-size:10px;">Skip (0)</span>`
+                : isShort
+                  ? `<span class="pill pill-critical" style="font-size:10px;">No stocks available</span>`
+                  : r.direction === "return"
+                    ? `<span class="pill pill-healthy" style="font-size:10px;">Add Back +${formatKg(qty)}</span>`
+                    : `<span class="pill pill-warn" style="font-size:10px;">Reduce -${formatKg(qty)}</span>`;
+          }
+        });
+
+        if (confirmBtn) {
+          confirmBtn.disabled = isBlocked;
+          if (isBlocked) {
+            confirmBtn.textContent = "No Stocks Available — Cannot Confirm";
+          } else if (!applyChanges || !currentNorm.hasChange) {
+            confirmBtn.textContent = isDelete
+              ? "Confirm Delete (No Material Changes)"
+              : isEdit
+                ? "Confirm Save (No Material Changes)"
+                : "Confirm Add (No Material Changes)";
+          } else {
+            const parts = [];
+            if (currentNorm.deductedCount) parts.push(`-${formatKg(currentNorm.totalDeltaDeductedKg)} kg`);
+            if (currentNorm.returnedCount) parts.push(`+${formatKg(currentNorm.totalDeltaReturnedKg)} kg`);
+            confirmBtn.textContent = isDelete
+              ? `Yes, Delete & Update Materials (${parts.join(", ")})`
+              : isEdit
+                ? `Yes, Save & Update Materials (${parts.join(", ")})`
+                : `Yes, Add & Update Materials (${parts.join(", ")})`;
+          }
+        }
+      };
+
+      const renderBody = () => {
+        if (!applyChanges) {
+          bodyEl.innerHTML = `<div id="bmc-summary-strip"></div>`;
+          updateSummaryAndButtons();
+          return;
+        }
+        const rowsHtml = rows.length
+          ? rows
+              .map(
+                (r, idx) => `
+                  <tr data-bmc-row="${idx}">
+                    <td style="min-width:210px;">
+                      <select data-bmc-mat="${idx}" style="width:100%; padding:6px 8px; border:1px solid var(--border); border-radius:8px; font-size:12px;">
+                        ${renderMaterialSelectOptions(r.materialId, r.materialName)}
+                      </select>
+                    </td>
+                    <td style="min-width:135px;">
+                      <select data-bmc-dir="${idx}" style="width:100%; padding:6px 8px; border:1px solid var(--border); border-radius:8px; font-size:12px;">
+                        <option value="deduct" ${r.direction === "deduct" ? "selected" : ""}>Reduce Stock (-)</option>
+                        <option value="return" ${r.direction === "return" ? "selected" : ""}>Add Back (+)</option>
+                      </select>
+                    </td>
+                    <td style="min-width:100px;">
+                      <input type="number" step="0.01" min="0" data-bmc-qty="${idx}" value="${escapeAttr(r.qtyKg)}" style="width:92px; padding:6px 8px; border:1px solid var(--border); border-radius:8px; font-size:12px;" />
+                    </td>
+                    <td data-bmc-stock style="white-space:nowrap; font-size:12px;"></td>
+                    <td data-bmc-status style="white-space:nowrap;"></td>
+                    <td>
+                      <button type="button" class="btn btn-danger btn-sm" data-bmc-remove="${idx}" title="Remove material row" style="padding:4px 8px;">×</button>
+                    </td>
+                  </tr>
+                `
+              )
+              .join("")
+          : `<tr><td colspan="6" class="empty-state" style="padding:14px;">No material changes queued. Click <strong>+ Add Material</strong> to add one, or confirm to ${isDelete ? "delete" : "save"} without stock adjustments.</td></tr>`;
+
+        bodyEl.innerHTML = `
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+            <div id="bmc-summary-strip" style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;"></div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button type="button" id="bmc-add-row-btn" class="btn btn-sm">+ Add Material</button>
+              ${formulaSeed.length ? `<button type="button" id="bmc-reset-btn" class="btn btn-sm">Reset to Formula</button>` : ""}
+            </div>
+          </div>
+          <div id="bmc-blocked-banner"></div>
+          <div class="table-wrap" style="max-height:280px; overflow-y:auto;">
+            <table>
+              <thead><tr><th>Material</th><th>Action</th><th>Qty (kg)</th><th>Stock (Before → After)</th><th>Status</th><th></th></tr></thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>
+        `;
+
+        bodyEl.querySelectorAll("[data-bmc-mat]").forEach((sel) => {
+          sel.onchange = () => {
+            const idx = Number(sel.dataset.bmcMat);
+            const val = sel.value;
+            if (val.startsWith("__missing__:")) {
+              rows[idx].materialId = "";
+              rows[idx].materialName = val.slice("__missing__:".length);
+            } else {
+              const mat = rawMaterials.find((m) => m.id === val);
+              rows[idx].materialId = mat?.id || "";
+              rows[idx].materialName = mat?.name || "";
+              rows[idx].category = mat?.category || "";
+            }
+            updateSummaryAndButtons();
+          };
+        });
+        bodyEl.querySelectorAll("[data-bmc-dir]").forEach((sel) => {
+          sel.onchange = () => {
+            const idx = Number(sel.dataset.bmcDir);
+            rows[idx].direction = sel.value === "return" ? "return" : "deduct";
+            updateSummaryAndButtons();
+          };
+        });
+        bodyEl.querySelectorAll("[data-bmc-qty]").forEach((inp) => {
+          inp.oninput = () => {
+            const idx = Number(inp.dataset.bmcQty);
+            rows[idx].qtyKg = Math.max(0, Number(inp.value || 0));
+            updateSummaryAndButtons();
+          };
+        });
+        bodyEl.querySelectorAll("[data-bmc-remove]").forEach((btn) => {
+          btn.onclick = () => {
+            const idx = Number(btn.dataset.bmcRemove);
+            rows.splice(idx, 1);
+            renderBody();
+          };
+        });
+        bodyEl.querySelector("#bmc-add-row-btn")?.addEventListener("click", () => {
+          if (!rawMaterials.length) {
+            actions.showToast?.("Add a raw material in Raw Materials first.");
+            return;
+          }
+          const usedIds = new Set(rows.map((r) => r.materialId));
+          const pick = rawMaterials.find((m) => !usedIds.has(m.id)) || rawMaterials[0];
+          rows.push({
+            materialId: pick.id,
+            materialName: pick.name,
+            category: pick.category || "",
+            direction: isDelete ? "return" : "deduct",
+            qtyKg: 0
+          });
+          renderBody();
+        });
+        bodyEl.querySelector("#bmc-reset-btn")?.addEventListener("click", () => {
+          rows = formulaSeed.map((r) => ({ ...r }));
+          renderBody();
+        });
+
+        updateSummaryAndButtons();
+      };
+
+      applyToggle.onchange = () => {
+        applyChanges = Boolean(applyToggle.checked);
+        renderBody();
+      };
+      cancelBtn.onclick = () => closeModal();
+      if (backBtn && onBack) backBtn.onclick = () => onBack();
+      confirmBtn.onclick = async () => {
+        if (applyChanges) {
+          const finalNorm = normalizeCustomMaterialAdjustments(rows, rawMaterials);
+          if (finalNorm.hasMissingOrShort) {
+            if (actions.flagMaterialsForRestock) {
+              await actions.flagMaterialsForRestock(
+                finalNorm.shortages,
+                `Batch ${mode} ${batchSummary.productName || ""}`,
+                batchSummary.id || ""
+              );
+            }
+            renderBody();
+            return;
+          }
+        }
+        confirmBtn.disabled = true;
+        await onConfirm?.({
+          applyMaterialChanges: applyChanges,
+          customMaterialAdjustments: applyChanges ? rows.map((r) => ({ ...r })) : []
+        });
+      };
+
+      renderBody();
+    }
+  );
 }
 
 export function openCompleteScheduleModal(schedule, actions, state = null) {
@@ -2698,9 +3096,9 @@ export function openCompleteScheduleModal(schedule, actions, state = null) {
   );
 }
 
-export function openBatchModal(state, existingBatch, actions) {
+export function openBatchModal(state, existingBatch, actions, draftOverride = null) {
   const isEdit = Boolean(existingBatch);
-  const b = existingBatch || {
+  const b = draftOverride || existingBatch || {
     date: todayIsoDate(),
     section: defaultPlantForState(state, state.skus[0]?.section),
     productName: state.skus[0]?.productName || "",
@@ -2709,10 +3107,16 @@ export function openBatchModal(state, existingBatch, actions) {
     actualRecoveredKg: 60 * (state.skus[0]?.standardBagWeightKg || 25),
     remarks: state.skus[0]?.defaultRemarks || LINE_REMARKS_OPTIONS[0]
   };
-  const initialBom = findMatchingBomForProduct(state.boms || [], b.productName, b.section, "FINISHED_GOODS");
+  const initialBom = findMatchingBomForProduct(
+    state.boms || [],
+    b.productName,
+    b.section,
+    "FINISHED_GOODS",
+    true
+  );
 
   openModal(
-    isEdit ? `Edit Batch • ${b.productName}` : "Log Production Batch",
+    isEdit ? `Edit Batch • ${existingBatch.productName}` : "Log Production Batch",
     `
       <form id="batch-form" class="form-grid">
         <div class="form-row-2">
@@ -2754,10 +3158,10 @@ export function openBatchModal(state, existingBatch, actions) {
         </div>
         ${
           isEdit
-            ? `<div id="batch-edit-delta-preview">${renderBomDeltaPreviewHtml(initialBom, b.actualRecoveredKg, b.actualRecoveredKg, state.rawMaterials || [], Boolean(initialBom))}</div>`
+            ? `<div id="batch-edit-delta-preview">${renderBomDeltaPreviewHtml(initialBom, existingBatch.actualRecoveredKg, b.actualRecoveredKg, state.rawMaterials || [], Boolean(initialBom))}</div>`
             : `<div id="batch-bom-preview">${renderBomDeductionPreviewHtml(initialBom, b.actualRecoveredKg, state.rawMaterials || [], "deductFromBom", Boolean(initialBom))}</div>`
         }
-        <button id="batch-submit-btn" type="submit" class="btn btn-primary">${isEdit ? "Save Batch Changes" : "Save Batch"}</button>
+        <button id="batch-submit-btn" type="submit" class="btn btn-primary">${isEdit ? "Review Materials & Save Changes" : "Review Materials & Save Batch"}</button>
       </form>
     `,
     (root) => {
@@ -2772,7 +3176,8 @@ export function openBatchModal(state, existingBatch, actions) {
           state.boms || [],
           form.productName.value,
           form.section.value,
-          "FINISHED_GOODS"
+          "FINISHED_GOODS",
+          true
         );
         const batchKg = Math.max(0.1, Number(form.actualRecoveredKg.value || 1));
 
@@ -2793,12 +3198,12 @@ export function openBatchModal(state, existingBatch, actions) {
                 rawMaterials: state.rawMaterials || []
               })
             : null;
-          const isBlocked = Boolean(deltaPlan && deltaPlan.hasChange && deltaPlan.hasMissingOrShort);
           if (submitBtn) {
-            submitBtn.disabled = isBlocked;
-            submitBtn.textContent = isBlocked
-              ? "No Stocks Available — Cannot Save"
-              : "Save Batch Changes";
+            submitBtn.disabled = false;
+            submitBtn.textContent =
+              deltaPlan && deltaPlan.hasChange && deltaPlan.hasMissingOrShort
+                ? "Review & Edit Short Materials"
+                : "Review Materials & Save Changes";
           }
           if (form.syncMaterialsDelta) {
             form.syncMaterialsDelta.onchange = refreshBomPreview;
@@ -2821,10 +3226,12 @@ export function openBatchModal(state, existingBatch, actions) {
         const plan = matched && wasChecked
           ? computeBomStockPlan({ bom: matched, batchWeightKg: batchKg, rawMaterials: state.rawMaterials || [] })
           : null;
-        const isBlocked = Boolean(plan && plan.hasMissingOrShort);
         if (submitBtn) {
-          submitBtn.disabled = isBlocked;
-          submitBtn.textContent = isBlocked ? "No Stocks Available — Cannot Save" : "Save Batch";
+          submitBtn.disabled = false;
+          submitBtn.textContent =
+            plan && plan.hasMissingOrShort
+              ? "Review & Edit Short Materials"
+              : "Review Materials & Save Batch";
         }
         if (form.deductFromBom) {
           form.deductFromBom.onchange = refreshBomPreview;
@@ -2864,50 +3271,7 @@ export function openBatchModal(state, existingBatch, actions) {
 
       form.onsubmit = async (e) => {
         e.preventDefault();
-        const batchKg = Math.max(0.1, Number(form.actualRecoveredKg.value || 1));
-        const matched = findMatchingBomForProduct(
-          state.boms || [],
-          form.productName.value,
-          form.section.value,
-          "FINISHED_GOODS"
-        );
-        if (isEdit && matched && form.syncMaterialsDelta?.checked) {
-          const dPlan = computeBomDeltaPlan({
-            bom: matched,
-            oldWeightKg: existingBatch.actualRecoveredKg,
-            newWeightKg: batchKg,
-            rawMaterials: state.rawMaterials || []
-          });
-          if (dPlan.hasChange && dPlan.hasMissingOrShort) {
-            if (actions.flagMaterialsForRestock) {
-              await actions.flagMaterialsForRestock(
-                dPlan.shortages,
-                `Batch edit ${form.productName.value} (+${formatKg(dPlan.deltaKg)} kg)`,
-                existingBatch.id
-              );
-            }
-            refreshBomPreview();
-            return;
-          }
-        } else if (!isEdit && matched && form.deductFromBom?.checked) {
-          const plan = computeBomStockPlan({
-            bom: matched,
-            batchWeightKg: batchKg,
-            rawMaterials: state.rawMaterials || []
-          });
-          if (plan.hasMissingOrShort) {
-            if (actions.flagMaterialsForRestock) {
-              await actions.flagMaterialsForRestock(
-                plan.shortages,
-                `Batch ${form.productName.value} (${formatKg(batchKg)} kg)`,
-                ""
-              );
-            }
-            refreshBomPreview();
-            return;
-          }
-        }
-        await actions.saveBatch(existingBatch, {
+        const batchDraft = {
           date: form.date.value,
           section: form.section.value,
           productName: form.productName.value,
@@ -2915,12 +3279,110 @@ export function openBatchModal(state, existingBatch, actions) {
           bagWeightKg: form.bagWeightKg.value,
           actualRecoveredKg: form.actualRecoveredKg.value,
           remarks: form.remarks.value,
-          deductFromBom: !isEdit && Boolean(form.deductFromBom?.checked),
-          syncMaterialsDelta: isEdit && Boolean(form.syncMaterialsDelta?.checked),
           scheduleRunId: existingBatch?.scheduleRunId || "",
           linkedOrderIds: existingBatch?.linkedOrderIds || [],
           linkedOrderCodes: existingBatch?.linkedOrderCodes || [],
           scheduledForCustomers: existingBatch?.scheduledForCustomers || []
+        };
+        const batchKg = Math.max(0.1, Number(batchDraft.actualRecoveredKg || 1));
+        const matched = findMatchingBomForProduct(
+          state.boms || [],
+          batchDraft.productName,
+          batchDraft.section,
+          "FINISHED_GOODS",
+          true
+        );
+
+        let initialItems = [];
+        let defaultApplyChecked = false;
+        if (isEdit) {
+          const sameProduct =
+            String(existingBatch.productName || "").trim().toLowerCase() ===
+            String(batchDraft.productName || "").trim().toLowerCase();
+          defaultApplyChecked = Boolean(form.syncMaterialsDelta ? form.syncMaterialsDelta.checked : matched);
+          if (sameProduct && matched) {
+            const dPlan = computeBomDeltaPlan({
+              bom: matched,
+              oldWeightKg: existingBatch.actualRecoveredKg,
+              newWeightKg: batchKg,
+              rawMaterials: state.rawMaterials || []
+            });
+            initialItems = dPlan.adjustments;
+          } else if (!sameProduct) {
+            const oldBom = findMatchingBomForProduct(
+              state.boms || [],
+              existingBatch.productName,
+              existingBatch.section,
+              "FINISHED_GOODS",
+              true
+            );
+            const oldReturnItems = oldBom
+              ? computeBomStockPlan({
+                  bom: oldBom,
+                  batchWeightKg: existingBatch.actualRecoveredKg,
+                  rawMaterials: state.rawMaterials || [],
+                  addOutputToStock: false
+                }).deductions.map((d) => ({
+                  ...d,
+                  direction: "return",
+                  qtyKg: d.requiredKg,
+                  deductDeltaKg: -d.requiredKg
+                }))
+              : [];
+            const newDeductItems = matched
+              ? computeBomStockPlan({
+                  bom: matched,
+                  batchWeightKg: batchKg,
+                  rawMaterials: state.rawMaterials || [],
+                  addOutputToStock: false
+                }).deductions.map((d) => ({
+                  ...d,
+                  direction: "deduct",
+                  qtyKg: d.requiredKg,
+                  deductDeltaKg: d.requiredKg
+                }))
+              : [];
+            initialItems = [...oldReturnItems, ...newDeductItems];
+          }
+        } else {
+          defaultApplyChecked = Boolean(form.deductFromBom ? form.deductFromBom.checked : matched);
+          if (matched) {
+            const plan = computeBomStockPlan({
+              bom: matched,
+              batchWeightKg: batchKg,
+              rawMaterials: state.rawMaterials || [],
+              addOutputToStock: false
+            });
+            initialItems = plan.deductions.map((d) => ({
+              ...d,
+              direction: "deduct",
+              qtyKg: d.requiredKg,
+              deductDeltaKg: d.requiredKg
+            }));
+          }
+        }
+
+        openBatchMaterialConfirmModal({
+          mode: isEdit ? "edit" : "add",
+          batchSummary: {
+            id: existingBatch?.id || "",
+            ...batchDraft
+          },
+          matchedBom: matched,
+          initialItems,
+          defaultApplyChecked,
+          state,
+          actions,
+          onBack: () => openBatchModal(state, existingBatch, actions, batchDraft),
+          onConfirm: async ({ applyMaterialChanges, customMaterialAdjustments }) => {
+            await actions.saveBatch(existingBatch, {
+              ...batchDraft,
+              deductFromBom: !isEdit && applyMaterialChanges,
+              syncMaterialsDelta: isEdit && applyMaterialChanges,
+              applyMaterialChanges,
+              customMaterialAdjustments
+            });
+          }
         });
       };
     }
@@ -3025,7 +3487,10 @@ export function openRawMaterialModal(existingMat, actions, opts = {}) {
             <input name="name" value="${escapeAttr(m.name)}" placeholder="${escapeAttr(namePlaceholder)}" required />
           </div>
           <div class="form-field">
-            <label>Material Group / Sector</label>
+            <label style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+              <span>Material Group / Sector</span>
+              <span id="raw-sector-badge-preview"></span>
+            </label>
             <select name="materialSector" id="raw-sector-select">
               ${MATERIAL_SECTOR_OPTIONS.map(
                 (s) => `<option value="${escapeAttr(s.id)}" ${s.id === initialSector ? "selected" : ""}>${escapeAttr(s.label)}</option>`
@@ -3084,6 +3549,19 @@ export function openRawMaterialModal(existingMat, actions, opts = {}) {
     (root) => {
       const form = root.querySelector("#raw-form");
       const sectorSel = form.materialSector;
+      const badgePreview = root.querySelector("#raw-sector-badge-preview");
+
+      const refreshBadgePreview = () => {
+        if (!badgePreview) return;
+        const previewMeta = getMaterialSectorBadgeMeta({
+          sector: sectorSel?.value || initialSector,
+          category: form.category?.value || m.category,
+          supplierName: form.supplierName?.value || "",
+          name: form.name?.value || ""
+        });
+        badgePreview.innerHTML = `<span class="pill ${previewMeta.pillClass}" style="padding:1px 7px; font-size:10px;">${escapeAttr(previewMeta.shortLabel)}</span>`;
+      };
+
       if (sectorSel) {
         sectorSel.onchange = () => {
           const nextSec = sectorSel.value;
@@ -3093,8 +3571,14 @@ export function openRawMaterialModal(existingMat, actions, opts = {}) {
             form.category.value = RAW_CATEGORIES[0];
           }
           form.supplierName.value = formatSupplierTagForSector(nextSec, form.supplierName.value);
+          refreshBadgePreview();
         };
       }
+      if (form.category) {
+        form.category.onchange = refreshBadgePreview;
+      }
+      refreshBadgePreview();
+
       form.onsubmit = async (e) => {
         e.preventDefault();
         const selectedSector = form.materialSector?.value || initialSector;
@@ -3112,6 +3596,70 @@ export function openRawMaterialModal(existingMat, actions, opts = {}) {
           lastRestockedDate: form.lastRestockedDate.value
         });
       };
+    }
+  );
+}
+
+export function openQuickSectorModal(mat, actions) {
+  const currentMeta = getMaterialSectorBadgeMeta(mat);
+  const currentSector = inferMaterialSector(mat).id;
+  const choices = [
+    { id: "MACRO", sectorId: "MACRO", label: "Macro Materials", shortLabel: "MACRO", pillClass: "pill-macro" },
+    { id: "MICRO_FAST", sectorId: "MICRO_FAST", label: "Micro • Fast Moving", shortLabel: "MICRO FAST", pillClass: "pill-micro-fast" },
+    { id: "MICRO_SLOW", sectorId: "MICRO_SLOW", label: "Micro • Slow Moving", shortLabel: "MICRO SLOW", pillClass: "pill-micro-slow" },
+    { id: "MICRO_NON_MOVING", sectorId: "MICRO_NON_MOVING", label: "Micro • Non-Moving / Trial", shortLabel: "NON-MOVING", pillClass: "pill-micro-nonmoving" },
+    { id: "LIQUID", sectorId: currentSector === "PREMIX" || currentSector === "BASEMIX" ? "MACRO" : currentSector, category: "Liquids & Oils", label: "Liquid / Oil", shortLabel: "LIQUID", pillClass: "pill-liquid" },
+    { id: "PREMIX", sectorId: "PREMIX", category: "Premix & Additives", label: "Premix Materials", shortLabel: "PREMIX", pillClass: "pill-premix" },
+    { id: "BASEMIX", sectorId: "BASEMIX", category: "Premix & Additives", label: "Basemix Materials", shortLabel: "BASEMIX", pillClass: "pill-basemix" }
+  ];
+
+  openModal(
+    `Change Sector • ${mat.name}`,
+    `
+      <div style="display:grid; gap:12px;">
+        <div style="font-size:12.5px; color:var(--muted); display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+          <span>Current badge:</span>
+          <span class="pill ${currentMeta.pillClass}" style="padding:1px 8px; font-size:10.5px;">${escapeAttr(currentMeta.shortLabel)}</span>
+          <span>(${escapeAttr(currentMeta.label)})</span>
+        </div>
+        <div style="display:grid; gap:8px;">
+          ${choices
+            .map((c) => {
+              const isCurrent = currentMeta.id === c.id;
+              return `<button type="button" class="btn" data-pick-sector="${escapeAttr(c.id)}" style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 12px; ${isCurrent ? "border-color:var(--emerald); background:#f0fdf4;" : ""}">
+                <span style="display:flex; align-items:center; gap:10px;">
+                  <span class="pill ${c.pillClass}" style="padding:2px 9px; font-size:10.5px; min-width:92px; text-align:center;">${escapeAttr(c.shortLabel)}</span>
+                  <strong>${escapeAttr(c.label)}</strong>
+                </span>
+                <span style="font-size:11px; color:var(--muted);">${isCurrent ? "Current" : "Select"}</span>
+              </button>`;
+            })
+            .join("")}
+        </div>
+      </div>
+    `,
+    (root) => {
+      root.querySelectorAll("[data-pick-sector]").forEach((btn) => {
+        btn.onclick = async () => {
+          const picked = choices.find((c) => c.id === btn.dataset.pickSector);
+          if (!picked) return;
+          const nextSupplier = formatSupplierTagForSector(picked.sectorId, mat.supplierName);
+          const nextCategory =
+            picked.category ||
+            (picked.id !== "LIQUID" && mat.category === "Liquids & Oils"
+              ? picked.sectorId === "MACRO"
+                ? RAW_CATEGORIES[0]
+                : "Premix & Additives"
+              : mat.category);
+          btn.disabled = true;
+          await actions.saveRawMaterial(mat, {
+            ...mat,
+            category: nextCategory,
+            supplierName: nextSupplier,
+            lastRestockedDate: mat.lastRestockedDate || todayIsoDate()
+          });
+        };
+      });
     }
   );
 }

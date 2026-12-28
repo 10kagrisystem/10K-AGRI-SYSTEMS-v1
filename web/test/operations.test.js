@@ -22,6 +22,7 @@ import {
   countRecordsUsingPlant,
   getConfiguredWorkspacePlants,
   getDefaultSnapshotModulesForBranch,
+  getMaterialSectorBadgeMeta,
   getSnapshotBranchKeys,
   getWorkspaceSyncErrorSummary,
   isAppCheckOrAuthError,
@@ -29,6 +30,7 @@ import {
   readExplicitWorkspaceChoice,
   buildAiPlantContextSnapshot,
   buildBatchCreatePayload,
+  buildBatchDeleteMaterialPlan,
   buildBomCreatePayload,
   buildBomProductionCsvRows,
   buildBomProductionSummary,
@@ -109,6 +111,7 @@ import {
   inferMaterialSector,
   inferMovementTag,
   missingCatalogEntities,
+  normalizeCustomMaterialAdjustments,
   normalizePlantSectionTarget,
   normalizeSnapshotBranchKey,
   normalizeSnapshotBranchSelections,
@@ -2512,6 +2515,89 @@ test("restock flag helpers and computeBomDeltaPlan handle schedule shortage bloc
   assert.equal(dec.adjustments[0].afterKg, 160);
   assert.equal(dec.adjustments[1].deductDeltaKg, -40);
   assert.equal(dec.adjustments[1].afterKg, 70);
+});
+
+test("editable batch material helpers match cross-stage BOMs, reverse deletes, and normalize custom edits", () => {
+  const basemixBom = {
+    id: "bm_sow",
+    productName: "MB BROODSOW MASH",
+    section: "SAN ROQUE",
+    batchBaseKg: 500,
+    notes: "[Basemix BOM]",
+    lines: [
+      { materialId: "m_corn", materialName: "Corn", category: "Grains & Energy", inclusionPct: 70 },
+      { materialId: "m_limestone", materialName: "Limestone", category: "Minerals & Salt", inclusionPct: 30 }
+    ]
+  };
+  const rawMaterials = [
+    { id: "m_corn", name: "Corn", category: "Grains & Energy", currentStockKg: 500 },
+    { id: "m_limestone", name: "Limestone", category: "Minerals & Salt", currentStockKg: 200 },
+    { id: "m_oil", name: "Coco Oil", category: "Liquids & Oils", currentStockKg: 40 }
+  ];
+
+  // Strict type lookup returns null; fallback matches Basemix BOM for Production Batches
+  assert.equal(findMatchingBomForProduct([basemixBom], "MB BROODSOW MASH", "SAN ROQUE", "FINISHED_GOODS"), null);
+  assert.equal(findMatchingBomForProduct([basemixBom], "MB BROODSOW MASH", "SAN ROQUE", "FINISHED_GOODS", true)?.id, "bm_sow");
+
+  // Delete plan returns all formula materials back to stock
+  const delPlan = buildBatchDeleteMaterialPlan({ bom: basemixBom, batchWeightKg: 500, rawMaterials });
+  assert.equal(delPlan.direction, "return");
+  assert.equal(delPlan.items.length, 2);
+  assert.equal(delPlan.items[0].direction, "return");
+  assert.equal(delPlan.items[0].qtyKg, 350);
+  assert.equal(delPlan.items[1].direction, "return");
+  assert.equal(delPlan.items[1].qtyKg, 150);
+
+  // Custom editable adjustments aggregate duplicates, skip zeros, handle mixed directions
+  const norm = normalizeCustomMaterialAdjustments(
+    [
+      { materialId: "m_corn", materialName: "Corn", direction: "deduct", qtyKg: 200 },
+      { materialId: "m_corn", materialName: "Corn", direction: "deduct", qtyKg: 50 },
+      { materialId: "m_limestone", materialName: "Limestone", direction: "return", qtyKg: 25 },
+      { materialId: "m_oil", materialName: "Coco Oil", direction: "deduct", qtyKg: 0 }
+    ],
+    rawMaterials
+  );
+  assert.equal(norm.hasChange, true);
+  assert.equal(norm.hasMissingOrShort, false);
+  assert.equal(norm.adjustments.length, 2);
+  assert.equal(norm.deductedCount, 1);
+  assert.equal(norm.returnedCount, 1);
+  assert.equal(norm.totalDeltaDeductedKg, 250);
+  assert.equal(norm.totalDeltaReturnedKg, 25);
+  assert.equal(norm.adjustments.find((a) => a.materialId === "m_corn").afterKg, 250);
+  assert.equal(norm.adjustments.find((a) => a.materialId === "m_limestone").afterKg, 225);
+
+  // Shortage blocks confirmation when edited qty exceeds available stock
+  const shortNorm = normalizeCustomMaterialAdjustments(
+    [{ materialId: "m_oil", materialName: "Coco Oil", direction: "deduct", qtyKg: 60 }],
+    rawMaterials
+  );
+  assert.equal(shortNorm.hasMissingOrShort, true);
+  assert.equal(shortNorm.canApply, false);
+  assert.equal(shortNorm.outOfStockStatus, "No stocks available");
+  assert.equal(shortNorm.shortages[0].shortageKg, 20);
+});
+
+test("getMaterialSectorBadgeMeta maps every material sector to a color-coded badge and clean supplier tags", () => {
+  const ctc = { name: "CTC 15% (Chlortetracycline Hydrochloride)", category: "Premix & Additives", supplierName: "Micro • Slow Moving" };
+  assert.deepEqual(getMaterialSectorBadgeMeta(ctc), {
+    id: "MICRO_SLOW",
+    label: "Micro • Slow Moving",
+    shortLabel: "MICRO SLOW",
+    pillClass: "pill-micro-slow"
+  });
+  assert.equal(getMaterialSectorBadgeMeta({ name: "Corn", category: "Grains & Energy", supplierName: "Macro Grain Supply" }).pillClass, "pill-macro");
+  assert.equal(getMaterialSectorBadgeMeta({ name: "Limestone", category: "Minerals & Salt", supplierName: "Micro • Fast Moving" }).pillClass, "pill-micro-fast");
+  assert.equal(getMaterialSectorBadgeMeta({ name: "Trial Herb", category: "Premix & Additives", supplierName: "Micro • Non-Moving" }).pillClass, "pill-micro-nonmoving");
+  assert.equal(getMaterialSectorBadgeMeta({ name: "Coco Oil", category: "Liquids & Oils", supplierName: "Macro Grain Supply" }).pillClass, "pill-liquid");
+  assert.equal(getMaterialSectorBadgeMeta({ name: "Vit Mix", category: "Premix & Additives", supplierName: "Premix Materials" }).pillClass, "pill-premix");
+  assert.equal(getMaterialSectorBadgeMeta({ name: "MB Broodsow", category: "Premix & Additives", supplierName: "Basemix Materials" }).pillClass, "pill-basemix");
+
+  // Cleanly switches sector without double bullets even when restock-flagged
+  assert.equal(formatSupplierTagForSector("PREMIX", "Micro • Slow Moving • RESTOCK NEEDED"), "Premix • RESTOCK NEEDED");
+  assert.equal(formatSupplierTagForSector("MACRO", "Micro • Slow Moving"), "Macro Grain Supply");
+  assert.equal(formatSupplierTagForSector("MICRO_FAST", "Micro • Slow Moving"), "Micro • Fast Moving");
 });
 
 

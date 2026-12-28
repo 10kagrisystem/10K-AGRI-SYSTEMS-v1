@@ -25,6 +25,7 @@ import {
   formatPlantWorkspaceName,
   getBomTypeMeta,
   getIngredientKindMeta,
+  getMaterialSectorBadgeMeta,
   getSnapshotBranchKeys,
   getWorkspaceSyncErrorSummary,
   inferBomType,
@@ -43,7 +44,7 @@ import {
   summarizeSelectedOrders,
   summarizeSelectedSkus,
   todayIsoDate
-} from "./operations.js?v=20261227a";
+} from "./operations.js?v=20261227b";
 
 function buildProductSectionMap(skus = []) {
   const map = new Map();
@@ -1248,8 +1249,11 @@ export function renderMaterialsTab(state, activeRole) {
       <div class="section-head" style="margin-bottom:0;">
         <div>
           <h3>${headingLabel} (${filtered.length})</h3>
-          <div class="bom-legend-row" style="margin-top:4px;">
-            <span class="pill pill-raw">RAW</span>
+          <div class="bom-legend-row" style="margin-top:4px; gap:5px; flex-wrap:wrap;">
+            <span class="pill pill-macro">MACRO</span>
+            <span class="pill pill-micro-fast">MICRO FAST</span>
+            <span class="pill pill-micro-slow">MICRO SLOW</span>
+            <span class="pill pill-micro-nonmoving">NON-MOVING</span>
             <span class="pill pill-liquid">LIQUID</span>
             <span class="pill pill-premix">PREMIX</span>
             <span class="pill pill-basemix">BASEMIX</span>
@@ -1308,13 +1312,17 @@ export function renderMaterialsTab(state, activeRole) {
               filtered.length
                 ? filtered
                     .map((f) => {
-                      const kindMeta = getIngredientKindMeta(f.material);
+                      const badgeMeta = getMaterialSectorBadgeMeta(f.material);
                       const fromProd = isMaterialFromProduction(f.material);
                       const needsRestock = isMaterialFlaggedForRestock(f.material);
                       return `<tr>
                         <td>
                           <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                            <span class="pill ${kindMeta.pillClass}" style="padding:1px 7px; font-size:10px;">${escapeHtml(kindMeta.shortLabel)}</span>
+                            ${
+                              activeRole.canWriteOperations
+                                ? `<button type="button" class="pill ${badgeMeta.pillClass} pill-btn" data-quick-sector="${escapeHtml(f.material.id)}" title="Click to change sector (${escapeHtml(badgeMeta.label)})" style="padding:1px 7px; font-size:10px;">${escapeHtml(badgeMeta.shortLabel)}</button>`
+                                : `<span class="pill ${badgeMeta.pillClass}" style="padding:1px 7px; font-size:10px;">${escapeHtml(badgeMeta.shortLabel)}</span>`
+                            }
                             <strong>${escapeHtml(f.material.name)}</strong>
                             ${fromProd ? `<span class="pill pill-prod" style="padding:1px 7px; font-size:10px;">From Production</span>` : ""}
                             ${needsRestock ? `<span class="pill pill-critical" style="padding:1px 7px; font-size:10px;">RESTOCK NEEDED</span>` : ""}

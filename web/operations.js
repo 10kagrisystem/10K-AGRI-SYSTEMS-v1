@@ -333,6 +333,7 @@ export function formatSupplierTagForSector(sectorId, rawSupplier = "") {
       .replace(/^premix(?:\s+materials)?\s*(?:•|-|:)?\s*/i, "")
       .replace(/^micro\s*(?:•|-|:)?\s*(?:fast moving|slow moving|non-?moving(?:\s*\/\s*trial)?|trial|new micromix)?\s*(?:•|-|:)?\s*/i, "")
       .replace(/^macro\s*(?:grain supply)?\s*(?:•|-|:)?\s*/i, "")
+      .replace(/^(?:[•\-:]\s*)+/, "")
       .trim();
 
   if (sectorId === "BASEMIX") {
@@ -523,6 +524,30 @@ export function getIngredientKindMeta(kindOrItem) {
   return { id: "RAW", label: "Raw Material", shortLabel: "RAW", pillClass: "pill-raw", rowClass: "bom-line-raw" };
 }
 
+export function getMaterialSectorBadgeMeta(materialOrLine) {
+  const sec = inferMaterialSector(materialOrLine || {});
+  if (sec.id === "BASEMIX") {
+    return { id: "BASEMIX", label: "Basemix Materials", shortLabel: "BASEMIX", pillClass: "pill-basemix" };
+  }
+  if (sec.id === "PREMIX") {
+    return { id: "PREMIX", label: "Premix Materials", shortLabel: "PREMIX", pillClass: "pill-premix" };
+  }
+  const cat = String(materialOrLine?.category || "").trim();
+  if (cat === "Liquids & Oils") {
+    return { id: "LIQUID", label: "Liquid / Oil", shortLabel: "LIQUID", pillClass: "pill-liquid" };
+  }
+  if (sec.id === "MICRO_FAST") {
+    return { id: "MICRO_FAST", label: "Micro • Fast Moving", shortLabel: "MICRO FAST", pillClass: "pill-micro-fast" };
+  }
+  if (sec.id === "MICRO_SLOW") {
+    return { id: "MICRO_SLOW", label: "Micro • Slow Moving", shortLabel: "MICRO SLOW", pillClass: "pill-micro-slow" };
+  }
+  if (sec.id === "MICRO_NON_MOVING") {
+    return { id: "MICRO_NON_MOVING", label: "Micro • Non-Moving / Trial", shortLabel: "NON-MOVING", pillClass: "pill-micro-nonmoving" };
+  }
+  return { id: "MACRO", label: "Macro Materials", shortLabel: "MACRO", pillClass: "pill-macro" };
+}
+
 export function missingCatalogEntities(existingMaterials = [], isMicroFilter = null) {
   const existingSet = new Set(
     existingMaterials.map((m) => String(m.name || "").trim().toLowerCase()).filter(Boolean)
@@ -678,15 +703,28 @@ export function buildUnifiedBomMaterialList({
   });
 }
 
-export function findMatchingBomForProduct(boms = [], productName = "", section = "", preferredType = "FINISHED_GOODS") {
+export function findMatchingBomForProduct(
+  boms = [],
+  productName = "",
+  section = "",
+  preferredType = "FINISHED_GOODS",
+  allowTypeFallback = false
+) {
   const target = String(productName || "").trim().toLowerCase();
   if (!target) return null;
   const secTarget = String(section || "").trim().toLowerCase();
-  const candidates = (boms || []).filter(
-    (bom) =>
-      String(bom?.productName || "").trim().toLowerCase() === target &&
-      (!preferredType || inferBomType(bom) === preferredType)
+  const byName = (boms || []).filter(
+    (bom) => String(bom?.productName || "").trim().toLowerCase() === target
   );
+  if (!byName.length) return null;
+  const exactType = preferredType
+    ? byName.filter((bom) => inferBomType(bom) === preferredType)
+    : byName;
+  const candidates = exactType.length
+    ? exactType
+    : allowTypeFallback
+      ? byName
+      : [];
   if (!candidates.length) return null;
   if (secTarget) {
     const exactSec = candidates.find(
@@ -849,6 +887,129 @@ export function computeBomDeltaPlan({
     outOfStockStatus: shortages.length > 0 ? "No stocks available" : "Ready",
     matchedCount: adjustments.filter((a) => Boolean(a.material?.id)).length,
     totalDeltaRequiredKg: Number(adjustments.reduce((s, a) => s + a.deductDeltaKg, 0).toFixed(2))
+  };
+}
+
+export function buildBatchDeleteMaterialPlan({
+  bom,
+  batchWeightKg = 0,
+  rawMaterials = []
+} = {}) {
+  const plan = computeBomDeltaPlan({
+    bom,
+    oldWeightKg: Math.max(0, Number(batchWeightKg || 0)),
+    newWeightKg: 0,
+    rawMaterials
+  });
+  return {
+    ...plan,
+    direction: plan.hasChange ? "return" : "none",
+    items: plan.adjustments.map((a) => ({
+      material: a.material,
+      materialId: a.materialId,
+      materialName: a.materialName,
+      category: a.category,
+      kind: a.kind,
+      inclusionPct: a.inclusionPct,
+      direction: "return",
+      qtyKg: Number(Math.abs(a.deductDeltaKg).toFixed(2)),
+      deductDeltaKg: a.deductDeltaKg,
+      beforeKg: a.beforeKg,
+      afterKg: a.afterKg
+    }))
+  };
+}
+
+export function normalizeCustomMaterialAdjustments(items = [], rawMaterials = []) {
+  const matById = new Map((rawMaterials || []).filter((m) => m?.id).map((m) => [m.id, m]));
+  const matByName = new Map(
+    (rawMaterials || []).map((m) => [String(m?.name || "").trim().toLowerCase(), m])
+  );
+
+  const aggregated = new Map();
+  for (const rawItem of Array.isArray(items) ? items : []) {
+    const itemId = String(rawItem?.materialId || "").trim();
+    const itemName = String(rawItem?.materialName || "").trim();
+    const mat = (itemId && matById.get(itemId)) || (itemName && matByName.get(itemName.toLowerCase())) || null;
+
+    let deductDeltaKg = 0;
+    if (rawItem?.direction === "deduct" || rawItem?.direction === "return") {
+      const qty = Math.max(0, Number(rawItem?.qtyKg || 0));
+      deductDeltaKg = rawItem.direction === "return" ? -qty : qty;
+    } else {
+      deductDeltaKg = Number(rawItem?.deductDeltaKg || 0);
+    }
+    deductDeltaKg = Number(deductDeltaKg.toFixed(2));
+    if (Math.abs(deductDeltaKg) <= 0.005) continue;
+
+    const resolvedName = String(mat?.name || itemName || "Unknown material").trim();
+    const aggKey = mat?.id ? `id:${mat.id}` : `name:${resolvedName.toLowerCase()}`;
+    const prev = aggregated.get(aggKey);
+    if (prev) {
+      prev.deductDeltaKg = Number((prev.deductDeltaKg + deductDeltaKg).toFixed(2));
+    } else {
+      aggregated.set(aggKey, {
+        material: mat,
+        materialId: mat?.id || itemId || "",
+        materialName: resolvedName,
+        category: mat?.category || rawItem?.category || RAW_CATEGORIES[0],
+        kind: classifyIngredientKind(mat || { name: resolvedName, category: rawItem?.category }),
+        deductDeltaKg
+      });
+    }
+  }
+
+  const adjustments = [];
+  let deductedCount = 0;
+  let returnedCount = 0;
+  let totalDeltaDeductedKg = 0;
+  let totalDeltaReturnedKg = 0;
+
+  for (const entry of aggregated.values()) {
+    if (Math.abs(entry.deductDeltaKg) <= 0.005) continue;
+    const beforeKg = entry.material ? Number(entry.material.currentStockKg || 0) : 0;
+    const missingInInventory = !entry.material && entry.deductDeltaKg > 0;
+    const shortageKg =
+      entry.deductDeltaKg > 0 && entry.material
+        ? Number(Math.max(0, entry.deductDeltaKg - beforeKg).toFixed(2))
+        : 0;
+    const afterKg = entry.material
+      ? Number(Math.max(0, beforeKg - entry.deductDeltaKg).toFixed(2))
+      : 0;
+
+    if (entry.deductDeltaKg > 0) {
+      deductedCount += 1;
+      totalDeltaDeductedKg += entry.deductDeltaKg;
+    } else {
+      returnedCount += 1;
+      totalDeltaReturnedKg += Math.abs(entry.deductDeltaKg);
+    }
+
+    adjustments.push({
+      ...entry,
+      direction: entry.deductDeltaKg > 0 ? "deduct" : "return",
+      qtyKg: Number(Math.abs(entry.deductDeltaKg).toFixed(2)),
+      beforeKg,
+      afterKg,
+      shortageKg,
+      missingInInventory,
+      requiredKg: entry.deductDeltaKg > 0 ? entry.deductDeltaKg : 0
+    });
+  }
+
+  const shortages = adjustments.filter((a) => a.missingInInventory || a.shortageKg > 0.005);
+  return {
+    adjustments,
+    shortages,
+    hasChange: adjustments.length > 0,
+    hasMissingOrShort: shortages.length > 0,
+    canApply: shortages.length === 0,
+    outOfStockStatus: shortages.length > 0 ? "No stocks available" : "Ready",
+    matchedCount: adjustments.filter((a) => Boolean(a.material?.id)).length,
+    deductedCount,
+    returnedCount,
+    totalDeltaDeductedKg: Number(totalDeltaDeductedKg.toFixed(2)),
+    totalDeltaReturnedKg: Number(totalDeltaReturnedKg.toFixed(2))
   };
 }
 

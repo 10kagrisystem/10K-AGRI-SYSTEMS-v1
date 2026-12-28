@@ -41,6 +41,7 @@ import {
   availableSummarySections,
   buildAiPlantContextSnapshot,
   buildBatchCreatePayload,
+  buildBatchDeleteMaterialPlan,
   buildBatchUpdatePayload,
   buildBomCreatePayload,
   buildBomProductionCsvRows,
@@ -122,6 +123,7 @@ import {
   markSupplierAsFromProduction,
   markSupplierNeedsRestock,
   missingCatalogEntities,
+  normalizeCustomMaterialAdjustments,
   normalizePlantSectionTarget,
   normalizeSnapshotBranchKey,
   normalizeSnapshotBranchSelections,
@@ -138,12 +140,12 @@ import {
   sanitizePlantSectionsList,
   summarizeSelectedOrders,
   todayIsoDate
-} from "./operations.js?v=20261227a";
+} from "./operations.js?v=20261227b";
 import {
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261227a";
+} from "./snapshot.js?v=20261227b";
 import {
   escapeHtml,
   formatNum,
@@ -163,10 +165,11 @@ import {
   renderScheduleTab,
   renderSummaryTab,
   renderTeamTab
-} from "./views.js?v=20261227a";
+} from "./views.js?v=20261227b";
 import {
   closeModal,
   openAdjustRawModal,
+  openBatchMaterialConfirmModal,
   openBatchModal,
   openBomModal,
   openBomProductionReportModal,
@@ -186,6 +189,7 @@ import {
   openMultiSkuModal,
   openOrderModal,
   openProduceBomBatchModal,
+  openQuickSectorModal,
   openRawMaterialModal,
   openReprocessModal,
   openRestoreJsonModal,
@@ -193,7 +197,7 @@ import {
   openSelectiveResetModal,
   openSkuModal,
   openSkuTemplateModal
-} from "./modals.js?v=20261227a";
+} from "./modals.js?v=20261227b";
 
 const firebaseApp = initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(firebaseApp);
@@ -609,6 +613,20 @@ function buildBomDeltaFirestoreOps(ownerId, deltaPlan, dateStr = todayIsoDate())
     totalDeltaDeductedKg: Number(totalDeltaDeductedKg.toFixed(2)),
     totalDeltaReturnedKg: Number(totalDeltaReturnedKg.toFixed(2))
   };
+}
+
+function formatMaterialAdjustmentSummary(deltaOps) {
+  if (!deltaOps || deltaOps.adjustedCount <= 0) return "";
+  const parts = [];
+  if (deltaOps.totalDeltaDeductedKg > 0.005) {
+    parts.push(`reduced ${formatNum(deltaOps.totalDeltaDeductedKg, 1)} kg`);
+  }
+  if (deltaOps.totalDeltaReturnedKg > 0.005) {
+    parts.push(`added back ${formatNum(deltaOps.totalDeltaReturnedKg, 1)} kg`);
+  }
+  return parts.length
+    ? ` & ${parts.join(", ")} across ${deltaOps.adjustedCount} material(s)`
+    : "";
 }
 
 let dailyAutoSaveTimer = null;
@@ -3468,6 +3486,7 @@ const modalActions = {
   async saveBatch(existingBatch, input) {
     const ownerId = state.activeWorkspaceOwnerId;
     try {
+      const hasCustomList = Array.isArray(input.customMaterialAdjustments);
       if (existingBatch) {
         const updatePayload = buildBatchUpdatePayload(input, serverTimestamp());
         const ops = [
@@ -3479,12 +3498,43 @@ const modalActions = {
         ];
 
         let deltaNote = "";
-        if (input.syncMaterialsDelta !== false) {
+        if (hasCustomList) {
+          if (input.applyMaterialChanges !== false && input.customMaterialAdjustments.length > 0) {
+            const normPlan = normalizeCustomMaterialAdjustments(
+              input.customMaterialAdjustments,
+              state.rawMaterials || []
+            );
+            if (normPlan.hasMissingOrShort) {
+              await modalActions.flagMaterialsForRestock(
+                normPlan.shortages,
+                `Batch edit ${updatePayload.productName}`,
+                existingBatch.id
+              );
+              return;
+            }
+            const deltaOps = buildBomDeltaFirestoreOps(
+              ownerId,
+              normPlan,
+              updatePayload.date || todayIsoDate()
+            );
+            if (deltaOps.insufficientItems.length) {
+              await modalActions.flagMaterialsForRestock(
+                deltaOps.insufficientItems,
+                `Batch edit ${updatePayload.productName}`,
+                existingBatch.id
+              );
+              return;
+            }
+            ops.push(...deltaOps.ops);
+            deltaNote = formatMaterialAdjustmentSummary(deltaOps);
+          }
+        } else if (input.syncMaterialsDelta !== false) {
           const matchedBom = findMatchingBomForProduct(
             state.boms || [],
             updatePayload.productName,
             updatePayload.section,
-            "FINISHED_GOODS"
+            "FINISHED_GOODS",
+            true
           );
           if (matchedBom) {
             const deltaPlan = computeBomDeltaPlan({
@@ -3516,12 +3566,7 @@ const modalActions = {
                 return;
               }
               ops.push(...deltaOps.ops);
-              if (deltaOps.adjustedCount > 0) {
-                deltaNote =
-                  deltaPlan.direction === "deduct"
-                    ? ` & deducted ${formatNum(deltaOps.totalDeltaDeductedKg, 1)} kg extra across ${deltaOps.adjustedCount} material(s)`
-                    : ` & returned ${formatNum(deltaOps.totalDeltaReturnedKg, 1)} kg back to ${deltaOps.adjustedCount} material(s)`;
-              }
+              deltaNote = formatMaterialAdjustmentSummary(deltaOps);
             }
           }
         }
@@ -3547,14 +3592,44 @@ const modalActions = {
           }
         ];
 
-        let deductedCount = 0;
-        let deductedTotalKg = 0;
-        if (input.deductFromBom !== false) {
+        let deltaNote = "";
+        if (hasCustomList) {
+          if (input.applyMaterialChanges !== false && input.customMaterialAdjustments.length > 0) {
+            const normPlan = normalizeCustomMaterialAdjustments(
+              input.customMaterialAdjustments,
+              state.rawMaterials || []
+            );
+            if (normPlan.hasMissingOrShort) {
+              await modalActions.flagMaterialsForRestock(
+                normPlan.shortages,
+                `Batch ${payload.productName} (${formatNum(payload.actualRecoveredKg, 1)} kg)`,
+                id
+              );
+              return;
+            }
+            const deltaOps = buildBomDeltaFirestoreOps(
+              ownerId,
+              normPlan,
+              payload.date || todayIsoDate()
+            );
+            if (deltaOps.insufficientItems.length) {
+              await modalActions.flagMaterialsForRestock(
+                deltaOps.insufficientItems,
+                `Batch ${payload.productName} (${formatNum(payload.actualRecoveredKg, 1)} kg)`,
+                id
+              );
+              return;
+            }
+            ops.push(...deltaOps.ops);
+            deltaNote = formatMaterialAdjustmentSummary(deltaOps);
+          }
+        } else if (input.deductFromBom !== false) {
           const matchedBom = findMatchingBomForProduct(
             state.boms || [],
             payload.productName,
             payload.section,
-            "FINISHED_GOODS"
+            "FINISHED_GOODS",
+            true
           );
           if (matchedBom) {
             const plan = computeBomStockPlan({
@@ -3573,28 +3648,77 @@ const modalActions = {
             }
             const stockOps = buildBomStockFirestoreOps(ownerId, plan, payload.date || todayIsoDate());
             ops.push(...stockOps.ops);
-            deductedCount = stockOps.deductedCount;
-            deductedTotalKg = stockOps.deductedTotalKg;
+            if (stockOps.deductedCount > 0) {
+              deltaNote = ` & reduced ${formatNum(stockOps.deductedTotalKg, 1)} kg across ${stockOps.deductedCount} material(s)`;
+            }
           }
         }
 
         await commitOperationsInChunks(ops);
         closeModal();
-        showToast(
-          deductedCount > 0
-            ? `Logged ${payload.bagsProduced} bags & deducted ${deductedCount} BOM material(s) (${formatNum(deductedTotalKg, 1)} kg).`
-            : `Logged ${payload.bagsProduced} bags of ${payload.productName}.`
-        );
+        showToast(`Logged ${payload.bagsProduced} bags of ${payload.productName}${deltaNote}.`);
         logBreadcrumb({
           category: "Recovery",
           action: "Logged Batch",
-          details: `${payload.productName} (${payload.bagsProduced} bags${deductedCount > 0 ? `, -${formatNum(deductedTotalKg, 1)} kg materials` : ""})`,
+          details: `${payload.productName} (${payload.bagsProduced} bags${deltaNote})`,
           entityRef: id,
           severity: "Success"
         });
       }
     } catch (err) {
       showToast(err?.message || "Failed to save batch.");
+    }
+  },
+
+  async deleteBatchWithMaterials(batch, { applyMaterialChanges = false, customMaterialAdjustments = [] } = {}) {
+    const ownerId = state.activeWorkspaceOwnerId;
+    if (!batch?.id || !ownerId) return;
+    try {
+      const ops = [
+        {
+          type: "delete",
+          ref: doc(db, "users", ownerId, "production_batches", batch.id)
+        }
+      ];
+      let deltaNote = "";
+      if (applyMaterialChanges && Array.isArray(customMaterialAdjustments) && customMaterialAdjustments.length > 0) {
+        const normPlan = normalizeCustomMaterialAdjustments(
+          customMaterialAdjustments,
+          state.rawMaterials || []
+        );
+        if (normPlan.hasMissingOrShort) {
+          await modalActions.flagMaterialsForRestock(
+            normPlan.shortages,
+            `Batch delete ${batch.productName}`,
+            batch.id
+          );
+          return;
+        }
+        const deltaOps = buildBomDeltaFirestoreOps(ownerId, normPlan, todayIsoDate());
+        if (deltaOps.insufficientItems.length) {
+          await modalActions.flagMaterialsForRestock(
+            deltaOps.insufficientItems,
+            `Batch delete ${batch.productName}`,
+            batch.id
+          );
+          return;
+        }
+        ops.push(...deltaOps.ops);
+        deltaNote = formatMaterialAdjustmentSummary(deltaOps);
+      }
+
+      await commitOperationsInChunks(ops);
+      closeModal();
+      showToast(`Deleted batch ${batch.productName}${deltaNote}.`);
+      logBreadcrumb({
+        category: "Recovery",
+        action: "Deleted Batch",
+        details: `${batch.productName} (${batch.date}${deltaNote})`,
+        entityRef: batch.id,
+        severity: "Warning"
+      });
+    } catch (err) {
+      showToast(err?.message || "Failed to delete batch.");
     }
   },
 
@@ -5633,15 +5757,33 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
     btn.onclick = () => {
       const b = state.batches.find((x) => x.id === btn.dataset.deleteBatch);
       if (!b) return;
-      openConfirmModal({
-        title: `Delete Batch • ${b.productName}`,
-        message: `Delete production batch (${b.bagsProduced} bags on ${b.date})?`,
-        confirmLabel: "Delete Batch",
-        danger: true,
-        onConfirm: async () => {
-          await deleteDoc(doc(db, "users", ownerId, "production_batches", b.id));
-          showToast("Production batch deleted.");
-          logBreadcrumb({ category: "Recovery", action: "Deleted Batch", details: `${b.productName} (${b.date})`, entityRef: b.id, severity: "Warning" });
+      const matchedBom = findMatchingBomForProduct(
+        state.boms || [],
+        b.productName,
+        b.section,
+        "FINISHED_GOODS",
+        true
+      );
+      const returnPlan = matchedBom
+        ? buildBatchDeleteMaterialPlan({
+            bom: matchedBom,
+            batchWeightKg: Number(b.actualRecoveredKg || 0),
+            rawMaterials: state.rawMaterials || []
+          })
+        : null;
+      openBatchMaterialConfirmModal({
+        mode: "delete",
+        batchSummary: b,
+        matchedBom,
+        initialItems: returnPlan ? returnPlan.items : [],
+        defaultApplyChecked: Boolean(returnPlan && returnPlan.items.length > 0),
+        state,
+        actions: modalActions,
+        onConfirm: async ({ applyMaterialChanges, customMaterialAdjustments }) => {
+          await modalActions.deleteBatchWithMaterials(b, {
+            applyMaterialChanges,
+            customMaterialAdjustments
+          });
         }
       });
     };
@@ -5763,6 +5905,13 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
     btn.onclick = () => {
       const m = state.rawMaterials.find((x) => x.id === btn.dataset.adjustRaw);
       if (m) openAdjustRawModal(m, modalActions);
+    };
+  });
+
+  viewRoot.querySelectorAll("[data-quick-sector]").forEach((btn) => {
+    btn.onclick = () => {
+      const m = state.rawMaterials.find((x) => x.id === btn.dataset.quickSector);
+      if (m) openQuickSectorModal(m, modalActions);
     };
   });
 
