@@ -68,13 +68,13 @@ import {
   stripBomTypeTag,
   todayIsoDate,
   validateSelectiveResetInput
-} from "./operations.js?v=20261228e";
+} from "./operations.js?v=20261228f";
 import {
   canvasToBlob,
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261228e";
+} from "./snapshot.js?v=20261228f";
 
 function getPlantOptions(state, currentValue = "") {
   const base = resolveWorkspacePlants(state || {});
@@ -3842,7 +3842,7 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
   openModal(
     isEdit ? `Edit ${initialMeta.label} • ${b.productName}` : `Create ${initialMeta.label}`,
     `
-      <form id="bom-form" class="form-grid">
+      <form id="bom-form" class="form-grid" novalidate>
         <div class="form-field">
           <label>Production Stage / BOM Type</label>
           <div id="bom-type-selector" class="bom-type-selector">
@@ -3864,7 +3864,7 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
           <div class="form-field">
             <div id="bom-fg-target-wrap" class="${selectedBomType === "FINISHED_GOODS" ? "" : "hidden"}">
               <label>Feed Product (SKU)</label>
-              ${renderSkuSearchField({ idPrefix: "bom", skus: state.skus, selectedProduct: b.productName })}
+              ${renderSkuSearchField({ idPrefix: "bom", skus: state.skus, selectedProduct: b.productName, required: selectedBomType === "FINISHED_GOODS" })}
             </div>
             <div id="bom-mix-target-wrap" class="${selectedBomType === "FINISHED_GOODS" ? "hidden" : ""}">
               <label id="bom-mix-name-label">${selectedBomType === "BASEMIX" ? "Basemix Output Name *" : "Premix Output Name *"}</label>
@@ -3959,7 +3959,7 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
             <div class="form-row-2">
               <div class="form-field">
                 <label for="bom-nm-reorder">Reorder Threshold (kg)</label>
-                <input id="bom-nm-reorder" type="number" step="1" min="0" value="200" />
+                <input id="bom-nm-reorder" type="number" step="any" min="0" value="200" />
               </div>
               <div style="display:flex; align-items:end; justify-content:flex-end;">
                 <button id="bom-new-mat-save-btn" type="button" class="btn btn-primary btn-sm">Save Material &amp; Add to BOM</button>
@@ -4078,6 +4078,7 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
         const isFg = selectedBomType === "FINISHED_GOODS";
         fgTargetWrap.classList.toggle("hidden", !isFg);
         mixTargetWrap.classList.toggle("hidden", isFg);
+        if (form.productName) form.productName.required = isFg;
         if (!isFg) {
           mixNameLabel.textContent = selectedBomType === "BASEMIX" ? "Basemix Output Name *" : "Premix Output Name *";
           mixNameInp.placeholder = selectedBomType === "BASEMIX" ? "e.g., Swine Grower Basemix" : "e.g., Swine Vitamin Premix";
@@ -4686,7 +4687,7 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
                     </div>
                   </div>
                   <div class="bom-qty-wrap">
-                    <input data-bom-pct="${idx}" type="number" step="any" min="0" ${entryMode === "PCT" ? 'max="100"' : ""} value="${escapeAttr(inputVal)}" aria-label="${entryMode === "KG" ? "Weight in kg" : "Inclusion percent"}" />
+                    <input data-bom-pct="${idx}" type="number" step="any" min="0" value="${escapeAttr(inputVal)}" aria-label="${entryMode === "KG" ? "Weight in kg" : "Inclusion percent"}" />
                     <span class="bom-qty-unit">${entryMode === "KG" ? "kg" : "%"}</span>
                   </div>
                   <button type="button" class="btn btn-danger btn-sm" data-bom-del="${idx}" ${draftLines.length <= 1 ? "disabled" : ""}>×</button>
@@ -5144,10 +5145,12 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
         };
       }
 
-      form.productName.onchange = () => {
-        const sku = state.skus.find((x) => x.productName === form.productName.value);
-        if (sku) form.section.value = sku.section;
-      };
+      if (form.productName) {
+        form.productName.onchange = () => {
+          const sku = state.skus.find((x) => x.productName === form.productName.value);
+          if (sku) form.section.value = sku.section;
+        };
+      }
       wireSkuSearchField(root, "bom", state.skus, form);
 
       form.onsubmit = async (e) => {
@@ -5170,6 +5173,31 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
           }
         }
 
+        const validDraftLines = draftLines.filter((l) => String(l.materialName || "").trim());
+        if (!validDraftLines.length) {
+          actions.showToast?.("Add at least 1 ingredient line.");
+          return;
+        }
+
+        const rawYieldVal = String(form.yieldLossPct?.value ?? "").trim();
+        const yieldLossNum = rawYieldVal === "" ? 0 : Number(rawYieldVal);
+        if (!Number.isFinite(yieldLossNum) || yieldLossNum < 0 || yieldLossNum > 50) {
+          actions.showToast?.("Yield Loss (%) must be between 0 and 50.");
+          form.yieldLossPct?.focus();
+          return;
+        }
+
+        let effectiveMode = entryMode;
+        const hasValueOver100 =
+          effectiveMode === "PCT" &&
+          validDraftLines.some((l) => Number(l.inclusionPct || 0) > 100);
+        if (hasValueOver100) {
+          effectiveMode = "KG";
+          validDraftLines.forEach((l) => {
+            l.amountKg = Math.max(0, Number(l.inclusionPct || 0));
+          });
+        }
+
         const unifiedMaterials = getUnifiedMaterials(form);
         const unifiedByLower = new Map(unifiedMaterials.map((m) => [m.name.toLowerCase(), m]));
         const invByLower = new Map(
@@ -5178,25 +5206,37 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
         const missingInventoryToCreate = [];
         const seenMissing = new Set();
 
-        const totalKgEntered = draftLines.reduce((s, l) => s + Math.max(0, Number(l.amountKg || 0)), 0);
-        if (entryMode === "KG" && totalKgEntered <= 0) {
-          actions.showToast?.("Enter at least one ingredient weight above 0 kg.");
+        const totalKgEntered = validDraftLines.reduce((s, l) => s + Math.max(0, Number(l.amountKg || 0)), 0);
+        if (effectiveMode === "KG") {
+          if (totalKgEntered <= 0) {
+            actions.showToast?.("Enter at least one ingredient weight above 0 kg.");
+            return;
+          }
+          if (totalKgEntered > 100000) {
+            actions.showToast?.("Total batch weight must be 100,000 kg or less.");
+            return;
+          }
+        }
+        const rawBatchBase = Number(form.batchBaseKg?.value);
+        if (effectiveMode !== "KG" && (!Number.isFinite(rawBatchBase) || rawBatchBase <= 0 || rawBatchBase > 100000)) {
+          actions.showToast?.("Batch Base Size (kg) must be between 1 and 100,000.");
+          form.batchBaseKg?.focus();
           return;
         }
         const finalBatchBaseKg =
-          entryMode === "KG"
+          effectiveMode === "KG"
             ? Number(Math.max(1, totalKgEntered).toFixed(2))
-            : Math.max(1, Number(form.batchBaseKg.value || 1000));
+            : Math.max(1, Math.min(100000, rawBatchBase));
 
-        const syncedLines = draftLines.map((l) => {
+        const syncedLines = validDraftLines.map((l) => {
           const cleanName = String(l.materialName || "").trim();
           const key = cleanName.toLowerCase();
           const mat = invByLower.get(key);
           const meta = unifiedByLower.get(key);
           const computedPct =
-            entryMode === "KG"
+            effectiveMode === "KG"
               ? Number(((Math.max(0, Number(l.amountKg || 0)) / totalKgEntered) * 100).toFixed(4))
-              : Number(l.inclusionPct || 0);
+              : Math.min(100, Math.max(0, Number(l.inclusionPct || 0)));
           if (cleanName && !mat && !seenMissing.has(key)) {
             seenMissing.add(key);
             missingInventoryToCreate.push({
@@ -5219,7 +5259,9 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
             notes: l.notes || ""
           };
         });
-        window.removeEventListener("10k:rawMaterialsUpdated", onLiveMaterialsChanged);
+        if (hasValueOver100) {
+          actions.showToast?.(`Converted ingredient weights (${formatKg(totalKgEntered)} kg total) to % formula and saving...`);
+        }
         await actions.saveBom(
           existingBom,
           {
@@ -5227,7 +5269,7 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
             productName: targetProductName,
             section: form.section.value,
             batchBaseKg: finalBatchBaseKg,
-            yieldLossPct: form.yieldLossPct.value,
+            yieldLossPct: yieldLossNum,
             lines: syncedLines,
             notes: form.notes.value
           },
@@ -8147,7 +8189,7 @@ export function openMultiBomModal(state, actions, opts = {}) {
   openModal(
     "Add Multiple Feed BOMs & Ingredients",
     `
-      <form id="multi-bom-form" class="form-grid">
+      <form id="multi-bom-form" class="form-grid" novalidate>
         <div class="sku-bulk-toolbar">
           <div class="sim-group">
             <label for="multi-bom-default-stage">Default Stage:</label>
@@ -8349,7 +8391,7 @@ export function openMultiBomModal(state, actions, opts = {}) {
                     ${plantOptions.map((sec) => `<option value="${escapeAttr(sec)}" ${sec === r.section ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
                   </select>
                 </td>
-                <td><input type="number" step="1" min="1" max="100000" data-field="batchBaseKg" value="${escapeAttr(r.batchBaseKg)}" style="width:74px;" /></td>
+                <td><input type="number" step="any" min="1" max="100000" data-field="batchBaseKg" value="${escapeAttr(r.batchBaseKg)}" style="width:74px;" /></td>
                 <td><input type="text" list="multi-bom-materials-dl" data-field="materialName" value="${escapeAttr(r.materialName)}" placeholder="Pick or type ingredient" style="min-width:160px;" /></td>
                 <td>
                   <select data-field="category" style="min-width:120px;">

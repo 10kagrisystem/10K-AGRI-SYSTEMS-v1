@@ -2756,15 +2756,20 @@ export function buildScheduleUpdatePayload(input, serverTimestampValue) {
 }
 
 export function buildRawMaterialCreatePayload(uid, input, serverTimestampValue) {
+  const rawStock = Number(input.currentStockKg);
+  const rawReorder = Number(input.reorderThresholdKg);
+  const rawUsage = Number(input.usageSharePct);
+  const rawLead = Number(input.leadTimeDays);
+  const rawSafety = Number(input.safetyDays);
   return {
     userId: String(uid).trim(),
     name: String(input.name || "").trim().slice(0, 120),
     category: RAW_CATEGORIES.includes(input.category) ? input.category : RAW_CATEGORIES[0],
-    currentStockKg: Math.max(0, Number(input.currentStockKg || 0)),
-    reorderThresholdKg: Math.max(0, Number(input.reorderThresholdKg || 0)),
-    usageSharePct: Math.min(100, Math.max(0.1, Number(input.usageSharePct || 10))),
-    leadTimeDays: Math.min(60, Math.max(1, Math.round(Number(input.leadTimeDays || 3)))),
-    safetyDays: Math.min(30, Math.max(0, Math.round(Number(input.safetyDays || 2)))),
+    currentStockKg: Math.min(50000000, Math.max(0, Number.isFinite(rawStock) ? rawStock : 0)),
+    reorderThresholdKg: Math.min(50000000, Math.max(0, Number.isFinite(rawReorder) ? rawReorder : 0)),
+    usageSharePct: Math.min(100, Math.max(0.1, Number.isFinite(rawUsage) && rawUsage > 0 ? rawUsage : 10)),
+    leadTimeDays: Math.min(60, Math.max(1, Math.round(Number.isFinite(rawLead) && rawLead > 0 ? rawLead : 3))),
+    safetyDays: Math.min(30, Math.max(0, Math.round(Number.isFinite(rawSafety) ? rawSafety : 2))),
     supplierName: String(input.supplierName || "").trim().slice(0, 120),
     alertsEnabled: input.alertsEnabled !== false,
     lastRestockedDate: isValidIsoDateStr(input.lastRestockedDate) ? input.lastRestockedDate : todayIsoDate(),
@@ -2784,19 +2789,25 @@ export function buildBomCreatePayload(uid, input, serverTimestampValue) {
   const lines = (Array.isArray(input.lines) ? input.lines : [])
     .filter((l) => String(l.materialName || "").trim())
     .slice(0, 200)
-    .map((l) => ({
-      materialId: String(l.materialId || "").trim().slice(0, 128),
-      materialName: String(l.materialName || "").trim().slice(0, 120),
-      category: RAW_CATEGORIES.includes(l.category) ? l.category : RAW_CATEGORIES[0],
-      inclusionPct: Math.min(100, Math.max(0, Number(l.inclusionPct || 0))),
-      notes: String(l.notes || "").trim().slice(0, 120)
-    }));
+    .map((l) => {
+      const rawPct = Number(l.inclusionPct);
+      return {
+        materialId: String(l.materialId || "").trim().slice(0, 128),
+        materialName: String(l.materialName || "").trim().slice(0, 120),
+        category: RAW_CATEGORIES.includes(l.category) ? l.category : RAW_CATEGORIES[0],
+        inclusionPct: Math.min(100, Math.max(0, Number.isFinite(rawPct) ? rawPct : 0)),
+        notes: String(l.notes || "").trim().slice(0, 120)
+      };
+    });
+  const rawBatch = Number(input.batchBaseKg);
+  const rawYieldStr = String(input.yieldLossPct ?? "").trim();
+  const rawYield = rawYieldStr === "" ? 1.5 : Number(rawYieldStr);
   return {
     userId: String(uid).trim(),
     productName: String(input.productName || "").trim().slice(0, 120),
     section: sanitizeSectionField(input.section, PLANT_SECTIONS[0]),
-    batchBaseKg: Math.min(100000, Math.max(1, Number(input.batchBaseKg || 1000))),
-    yieldLossPct: Math.min(50, Math.max(0, Number(input.yieldLossPct || 1.5))),
+    batchBaseKg: Math.min(100000, Math.max(1, Number.isFinite(rawBatch) && rawBatch > 0 ? rawBatch : 1000)),
+    yieldLossPct: Math.min(50, Math.max(0, Number.isFinite(rawYield) ? rawYield : 1.5)),
     lines,
     notes: formatBomNotesWithType(input.bomType || inferBomType(input), input.notes, input.prodMeta !== undefined ? input.prodMeta : null),
     createdAt: serverTimestampValue,

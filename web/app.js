@@ -151,19 +151,19 @@ import {
   sanitizePlantSectionsList,
   summarizeSelectedOrders,
   todayIsoDate
-} from "./operations.js?v=20261228e";
+} from "./operations.js?v=20261228f";
 import {
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261228e";
+} from "./snapshot.js?v=20261228f";
 import {
   buildGoogleSheetTabsData,
   createGoogleSpreadsheet,
   getGoogleSpreadsheetMeta,
   listDriveSpreadsheets,
   syncWorkspaceToGoogleSheet
-} from "./sheets.js?v=20261228e";
+} from "./sheets.js?v=20261228f";
 import {
   escapeHtml,
   formatNum,
@@ -184,7 +184,7 @@ import {
   renderScheduleTab,
   renderSummaryTab,
   renderTeamTab
-} from "./views.js?v=20261228e";
+} from "./views.js?v=20261228f";
 import {
   closeModal,
   openAdjustRawModal,
@@ -223,7 +223,7 @@ import {
   openSelectiveResetModal,
   openSkuModal,
   openSkuTemplateModal
-} from "./modals.js?v=20261228e";
+} from "./modals.js?v=20261228f";
 
 const firebaseApp = initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(firebaseApp);

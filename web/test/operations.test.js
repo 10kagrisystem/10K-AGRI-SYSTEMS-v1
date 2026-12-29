@@ -2778,6 +2778,49 @@ test("feed BOM bulk CSV/TSV/XLS templates group lines into formulas and flag mis
   assert.match(exportXls, /500\.00/);
 });
 
+test("buildBomCreatePayload and buildRawMaterialCreatePayload guard NaN, preserve zero yield loss, and clamp notes", () => {
+  const bom = buildBomCreatePayload(
+    "uid_1",
+    {
+      bomType: "BASEMIX",
+      productName: "Swine Basemix",
+      section: "SAN ROQUE",
+      batchBaseKg: NaN,
+      yieldLossPct: "0",
+      notes: "x".repeat(400),
+      lines: [
+        { materialName: "Corn", inclusionPct: NaN },
+        { materialName: "Soybean", inclusionPct: 424.45 }
+      ]
+    },
+    "TS"
+  );
+  assert.equal(bom.batchBaseKg, 1000);
+  assert.equal(bom.yieldLossPct, 0);
+  assert.equal(bom.lines[0].inclusionPct, 0);
+  assert.equal(bom.lines[1].inclusionPct, 100);
+  assert.ok(bom.notes.length <= 300);
+  assert.match(bom.notes, /^\[Basemix BOM\]/);
+
+  const raw = buildRawMaterialCreatePayload(
+    "uid_1",
+    {
+      name: "Basemix Test",
+      currentStockKg: NaN,
+      reorderThresholdKg: Infinity,
+      usageSharePct: NaN,
+      leadTimeDays: NaN,
+      safetyDays: -5
+    },
+    "TS"
+  );
+  assert.equal(raw.currentStockKg, 0);
+  assert.equal(raw.reorderThresholdKg, 0);
+  assert.equal(raw.usageSharePct, 10);
+  assert.equal(raw.leadTimeDays, 3);
+  assert.equal(raw.safetyDays, 0);
+});
+
 
 
 
