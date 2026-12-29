@@ -68,13 +68,13 @@ import {
   stripBomTypeTag,
   todayIsoDate,
   validateSelectiveResetInput
-} from "./operations.js?v=20261228d";
+} from "./operations.js?v=20261228e";
 import {
   canvasToBlob,
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261228d";
+} from "./snapshot.js?v=20261228e";
 
 function getPlantOptions(state, currentValue = "") {
   const base = resolveWorkspacePlants(state || {});
@@ -444,13 +444,13 @@ export function openSkuModal(state, existingSku, actions) {
           </div>
           <div class="form-field">
             <label>Bag Weight (kg)</label>
-            <input name="standardBagWeightKg" type="number" step="0.1" min="0.1" value="${escapeAttr(s.standardBagWeightKg)}" required />
+            <input name="standardBagWeightKg" type="number" step="any" min="0.1" value="${escapeAttr(s.standardBagWeightKg)}" required />
           </div>
         </div>
         <div class="form-row-2">
           <div class="form-field">
             <label>Opening Stock (kg)</label>
-            <input name="openingStockKg" type="number" step="0.1" min="0" value="${escapeAttr(s.openingStockKg)}" required />
+            <input name="openingStockKg" type="number" step="any" min="0" value="${escapeAttr(s.openingStockKg)}" required />
           </div>
           <div class="form-field">
             <label>Safety Buffer (%)</label>
@@ -460,7 +460,7 @@ export function openSkuModal(state, existingSku, actions) {
         <div class="form-row-2">
           <div class="form-field">
             <label>Target Recovery (%)</label>
-            <input name="targetRecoveryPct" type="number" step="0.1" min="1" max="120" value="${escapeAttr(s.targetRecoveryPct)}" required />
+            <input name="targetRecoveryPct" type="number" step="any" min="1" max="120" value="${escapeAttr(s.targetRecoveryPct)}" required />
           </div>
           <div class="form-field">
             <label>Default Line Remarks</label>
@@ -536,7 +536,7 @@ export function openMultiSkuModal(state, actions) {
           </div>
           <div class="sim-group">
             <label for="multi-sku-default-bagwt">Default Bag (kg):</label>
-            <input id="multi-sku-default-bagwt" type="number" step="0.1" min="0.1" max="2000" value="25" style="width:74px;" />
+            <input id="multi-sku-default-bagwt" type="number" step="any" min="0.1" max="2000" value="25" style="width:74px;" />
           </div>
           <div class="sim-group">
             <label for="multi-sku-dup-mode">Existing SKU:</label>
@@ -717,10 +717,10 @@ export function openMultiSkuModal(state, actions) {
                     ${getPlantOptions(state, r.section).map((sec) => `<option value="${escapeAttr(sec)}" ${sec === r.section ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
                   </select>
                 </td>
-                <td style="width:76px;"><input type="number" step="0.1" min="0.1" max="2000" data-multi-field="standardBagWeightKg" data-idx="${idx}" value="${escapeAttr(r.standardBagWeightKg)}" /></td>
-                <td style="width:94px;"><input type="number" step="0.1" min="0" max="10000000" data-multi-field="openingStockKg" data-idx="${idx}" value="${escapeAttr(r.openingStockKg)}" /></td>
+                <td style="width:76px;"><input type="number" step="any" min="0.1" max="2000" data-multi-field="standardBagWeightKg" data-idx="${idx}" value="${escapeAttr(r.standardBagWeightKg)}" /></td>
+                <td style="width:94px;"><input type="number" step="any" min="0" max="10000000" data-multi-field="openingStockKg" data-idx="${idx}" value="${escapeAttr(r.openingStockKg)}" /></td>
                 <td style="width:72px;"><input type="number" step="1" min="0" max="200" data-multi-field="safetyBufferPct" data-idx="${idx}" value="${escapeAttr(r.safetyBufferPct)}" /></td>
-                <td style="width:72px;"><input type="number" step="0.1" min="1" max="120" data-multi-field="targetRecoveryPct" data-idx="${idx}" value="${escapeAttr(r.targetRecoveryPct)}" /></td>
+                <td style="width:72px;"><input type="number" step="any" min="1" max="120" data-multi-field="targetRecoveryPct" data-idx="${idx}" value="${escapeAttr(r.targetRecoveryPct)}" /></td>
                 <td style="min-width:128px;"><input type="text" list="multi-sku-remarks-dl" data-multi-field="defaultRemarks" data-idx="${idx}" value="${escapeAttr(r.defaultRemarks)}" /></td>
                 <td style="width:42px;">
                   <button type="button" class="btn btn-danger btn-sm" data-multi-del="${idx}" ${draftRows.length <= 1 ? "disabled" : ""} title="Remove row">×</button>
@@ -1318,7 +1318,7 @@ export function openOrderModal(state, existingOrder, actions) {
             </div>
             <div class="form-field">
               <label>Bag Weight (kg)</label>
-              <input name="bagWeightKg" type="number" step="0.1" min="0.1" value="${escapeAttr(o.bagWeightKg)}" required />
+              <input name="bagWeightKg" type="number" step="any" min="0.1" value="${escapeAttr(o.bagWeightKg)}" required />
             </div>
           </div>
           <div id="edit-order-total-bar" class="order-multi-total-bar"></div>
@@ -1616,7 +1616,7 @@ export function openOrderModal(state, existingOrder, actions) {
                         <input type="number" min="1" step="1" data-item-bags="${idx}" value="${escapeAttr(item.orderedBags)}" required />
                       </td>
                       <td>
-                        <input type="number" min="0.1" step="0.1" data-item-bagwt="${idx}" value="${escapeAttr(item.bagWeightKg)}" required />
+                        <input type="number" min="0.1" step="any" data-item-bagwt="${idx}" value="${escapeAttr(item.bagWeightKg)}" required />
                       </td>
                       <td data-item-totalkg="${idx}"><strong>${formatKg(rowKg)}</strong></td>
                       <td style="text-align:center;">
@@ -1826,7 +1826,7 @@ export function openDispatchModal(state, { dispatch = null, prefillOrder = null 
           </div>
           <div class="form-field">
             <label>Bag Weight (kg)</label>
-            <input name="bagWeightKg" type="number" step="0.1" min="0.1" value="${escapeAttr(d.bagWeightKg)}" required />
+            <input name="bagWeightKg" type="number" step="any" min="0.1" value="${escapeAttr(d.bagWeightKg)}" required />
           </div>
         </div>
         <div class="form-row-2">
@@ -1872,7 +1872,7 @@ export function openDispatchModal(state, { dispatch = null, prefillOrder = null 
               </div>
               <div class="form-field">
                 <label>Returned Weight (kg)</label>
-                <input name="returnedWeightKg" type="number" step="0.1" min="0.1" value="${escapeAttr(d.returnedWeightKg || d.bagWeightKg)}" />
+                <input name="returnedWeightKg" type="number" step="any" min="0.1" value="${escapeAttr(d.returnedWeightKg || d.bagWeightKg)}" />
               </div>
             </div>
             <div class="form-field">
@@ -1999,7 +1999,7 @@ export function openScheduleModal(state, { schedule = null, prefillSku = null, p
             </div>
             <div class="form-field">
               <label>Bag Weight (kg)</label>
-              <input name="bagWeightKg" type="number" step="0.1" min="0.1" value="${escapeAttr(s.bagWeightKg)}" required />
+              <input name="bagWeightKg" type="number" step="any" min="0.1" value="${escapeAttr(s.bagWeightKg)}" required />
             </div>
           </div>
           <div class="form-row-2">
@@ -2310,7 +2310,7 @@ export function openScheduleModal(state, { schedule = null, prefillSku = null, p
                         <input type="number" min="1" step="1" data-sched-bags="${idx}" value="${escapeAttr(run.targetBags)}" required />
                       </td>
                       <td>
-                        <input type="number" min="0.1" step="0.1" data-sched-bagwt="${idx}" value="${escapeAttr(run.bagWeightKg)}" required />
+                        <input type="number" min="0.1" step="any" data-sched-bagwt="${idx}" value="${escapeAttr(run.bagWeightKg)}" required />
                       </td>
                       <td>
                         <input type="text" list="sched-remarks-dl" data-sched-remarks="${idx}" value="${escapeAttr(run.lineRemarks)}" required />
@@ -2876,7 +2876,7 @@ export function openBatchMaterialConfirmModal({
                       </select>
                     </td>
                     <td style="min-width:100px;">
-                      <input type="number" step="0.01" min="0" data-bmc-qty="${idx}" value="${escapeAttr(r.qtyKg)}" style="width:92px; padding:6px 8px; border:1px solid var(--border); border-radius:8px; font-size:12px;" />
+                      <input type="number" step="any" min="0" data-bmc-qty="${idx}" value="${escapeAttr(r.qtyKg)}" style="width:92px; padding:6px 8px; border:1px solid var(--border); border-radius:8px; font-size:12px;" />
                     </td>
                     <td data-bmc-stock style="white-space:nowrap; font-size:12px;"></td>
                     <td data-bmc-status style="white-space:nowrap;"></td>
@@ -3024,7 +3024,7 @@ export function openCompleteScheduleModal(schedule, actions, state = null) {
         <div class="form-row-2">
           <div class="form-field">
             <label>Actual Recovered (kg)</label>
-            <input name="actualRecoveredKg" type="number" step="0.1" min="0.1" value="${escapeAttr(schedule.expectedWeightKg)}" required />
+            <input name="actualRecoveredKg" type="number" step="any" min="0.1" value="${escapeAttr(schedule.expectedWeightKg)}" required />
           </div>
           <div class="form-field">
             <label>Remarks</label>
@@ -3161,13 +3161,13 @@ export function openBatchModal(state, existingBatch, actions, draftOverride = nu
           </div>
           <div class="form-field">
             <label>Bag Weight (kg)</label>
-            <input name="bagWeightKg" type="number" step="0.1" min="0.1" value="${escapeAttr(b.bagWeightKg)}" required />
+            <input name="bagWeightKg" type="number" step="any" min="0.1" value="${escapeAttr(b.bagWeightKg)}" required />
           </div>
         </div>
         <div class="form-row-2">
           <div class="form-field">
             <label>Actual Recovered (kg)</label>
-            <input name="actualRecoveredKg" type="number" step="0.1" min="0.1" value="${escapeAttr(b.actualRecoveredKg)}" required />
+            <input name="actualRecoveredKg" type="number" step="any" min="0.1" value="${escapeAttr(b.actualRecoveredKg)}" required />
           </div>
           <div class="form-field">
             <label>Line Remarks</label>
@@ -3532,17 +3532,17 @@ export function openRawMaterialModal(existingMat, actions, opts = {}) {
         <div class="form-row-2">
           <div class="form-field">
             <label>Current Stock (kg)</label>
-            <input name="currentStockKg" type="number" step="0.1" min="0" value="${escapeAttr(m.currentStockKg)}" required />
+            <input name="currentStockKg" type="number" step="any" min="0" value="${escapeAttr(m.currentStockKg)}" required />
           </div>
           <div class="form-field">
             <label>Reorder Threshold (kg)</label>
-            <input name="reorderThresholdKg" type="number" step="0.1" min="0" value="${escapeAttr(m.reorderThresholdKg)}" required />
+            <input name="reorderThresholdKg" type="number" step="any" min="0" value="${escapeAttr(m.reorderThresholdKg)}" required />
           </div>
         </div>
         <div class="form-row-2">
           <div class="form-field">
             <label>Fallback Usage Share (%)</label>
-            <input name="usageSharePct" type="number" step="0.1" min="0.1" max="100" value="${escapeAttr(m.usageSharePct)}" required />
+            <input name="usageSharePct" type="number" step="any" min="0.1" max="100" value="${escapeAttr(m.usageSharePct)}" required />
           </div>
           <div class="form-field">
             <label>Lead Time (days)</label>
@@ -3699,7 +3699,7 @@ export function openAdjustRawModal(mat, actions) {
           </div>
           <div class="form-field">
             <label>Amount (kg)</label>
-            <input name="amountKg" type="number" step="0.1" min="0.1" value="100" required />
+            <input name="amountKg" type="number" step="any" min="0.1" value="100" required />
           </div>
         </div>
         <button type="submit" class="btn btn-primary">Apply Stock Update</button>
@@ -3893,7 +3893,7 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
           </div>
           <div class="form-field">
             <label>Yield Loss (%)</label>
-            <input name="yieldLossPct" type="number" step="0.1" min="0" max="50" value="${escapeAttr(b.yieldLossPct)}" required />
+            <input name="yieldLossPct" type="number" step="any" min="0" max="50" value="${escapeAttr(b.yieldLossPct)}" required />
           </div>
         </div>
         <div class="form-field">
@@ -3949,7 +3949,7 @@ export function openBomModal(state, existingBom, actions, opts = {}) {
             <div class="form-row-2">
               <div class="form-field">
                 <label for="bom-nm-stock">Current Stock (kg)</label>
-                <input id="bom-nm-stock" type="number" step="0.1" min="0" value="500" />
+                <input id="bom-nm-stock" type="number" step="any" min="0" value="500" />
               </div>
               <div class="form-field">
                 <label for="bom-nm-pct">Inclusion in This BOM (%)</label>
@@ -5266,13 +5266,13 @@ export function openProduceBomBatchModal(state, bom, actions) {
           </div>
           <div class="form-field">
             <label>Batch Weight (kg)</label>
-            <input name="batchWeightKg" type="number" step="0.1" min="0.1" value="${escapeAttr(defaultBatchKg)}" required />
+            <input name="batchWeightKg" type="number" step="any" min="0.1" value="${escapeAttr(defaultBatchKg)}" required />
           </div>
         </div>
         <div class="form-row-2">
           <div class="form-field">
             <label>Yield Loss (%)</label>
-            <input name="yieldLossPct" type="number" step="0.1" min="0" max="50" value="${escapeAttr(bom.yieldLossPct ?? 1.5)}" required />
+            <input name="yieldLossPct" type="number" step="any" min="0" max="50" value="${escapeAttr(bom.yieldLossPct ?? 1.5)}" required />
           </div>
           ${
             !isIntermediate
@@ -5640,13 +5640,13 @@ export function openReprocessModal(state, { item = null, prefillDispatch = null 
           </div>
           <div class="form-field">
             <label>Bag Weight (kg)</label>
-            <input name="bagWeightKg" type="number" step="0.1" min="0.1" value="${escapeAttr(r.bagWeightKg)}" required />
+            <input name="bagWeightKg" type="number" step="any" min="0.1" value="${escapeAttr(r.bagWeightKg)}" required />
           </div>
         </div>
         <div class="form-row-2">
           <div class="form-field">
             <label>Returned Weight (kg)</label>
-            <input name="returnedWeightKg" type="number" step="0.1" min="0.1" value="${escapeAttr(r.returnedWeightKg)}" required />
+            <input name="returnedWeightKg" type="number" step="any" min="0.1" value="${escapeAttr(r.returnedWeightKg)}" required />
           </div>
           <div class="form-field">
             <label>Returned Date</label>
@@ -5730,7 +5730,7 @@ export function openFlagReprocessModal(item, actions) {
           </div>
           <div class="form-field">
             <label>Reprocessed Weight (kg)</label>
-            <input name="reprocessedWeightKg" type="number" step="0.1" min="0.1" value="${escapeAttr(item.returnedWeightKg)}" required />
+            <input name="reprocessedWeightKg" type="number" step="any" min="0.1" value="${escapeAttr(item.returnedWeightKg)}" required />
           </div>
         </div>
         <div class="form-field">
@@ -7636,9 +7636,9 @@ export function openMultiRawMaterialsModal(state, actions, opts = {}) {
                     ${RAW_CATEGORIES.map((c) => `<option value="${escapeAttr(c)}" ${c === r.category ? "selected" : ""}>${escapeAttr(c)}</option>`).join("")}
                   </select>
                 </td>
-                <td><input type="number" step="0.1" min="0" data-field="currentStockKg" value="${escapeAttr(r.currentStockKg)}" style="width:82px;" /></td>
-                <td><input type="number" step="0.1" min="0" data-field="reorderThresholdKg" value="${escapeAttr(r.reorderThresholdKg)}" style="width:74px;" /></td>
-                <td><input type="number" step="0.1" min="0.1" max="100" data-field="usageSharePct" value="${escapeAttr(r.usageSharePct)}" style="width:62px;" /></td>
+                <td><input type="number" step="any" min="0" data-field="currentStockKg" value="${escapeAttr(r.currentStockKg)}" style="width:82px;" /></td>
+                <td><input type="number" step="any" min="0" data-field="reorderThresholdKg" value="${escapeAttr(r.reorderThresholdKg)}" style="width:74px;" /></td>
+                <td><input type="number" step="any" min="0.1" max="100" data-field="usageSharePct" value="${escapeAttr(r.usageSharePct)}" style="width:62px;" /></td>
                 <td><input type="number" step="1" min="1" max="60" data-field="leadTimeDays" value="${escapeAttr(r.leadTimeDays)}" style="width:54px;" /></td>
                 <td><input type="text" data-field="supplierName" value="${escapeAttr(r.supplierName)}" placeholder="Sector / supplier" style="min-width:130px;" /></td>
                 <td><button type="button" class="btn btn-danger btn-sm" data-remove-raw-row="${idx}" ${draftRows.length <= 1 ? "disabled" : ""} style="padding:3px 8px;">×</button></td>
@@ -8356,7 +8356,7 @@ export function openMultiBomModal(state, actions, opts = {}) {
                     ${RAW_CATEGORIES.map((c) => `<option value="${escapeAttr(c)}" ${c === r.category ? "selected" : ""}>${escapeAttr(c)}</option>`).join("")}
                   </select>
                 </td>
-                <td><input type="number" step="0.01" min="0" max="100" data-field="inclusionPct" value="${escapeAttr(r.inclusionPct)}" placeholder="%" style="width:68px;" /></td>
+                <td><input type="number" step="any" min="0" max="100" data-field="inclusionPct" value="${escapeAttr(r.inclusionPct)}" placeholder="%" style="width:68px;" /></td>
                 <td><input type="text" data-field="formulaNotes" value="${escapeAttr(r.formulaNotes)}" placeholder="Optional" style="min-width:110px;" /></td>
                 <td><button type="button" class="btn btn-danger btn-sm" data-remove-bom-row="${idx}" ${draftRows.length <= 1 ? "disabled" : ""} style="padding:3px 8px;">×</button></td>
               </tr>
