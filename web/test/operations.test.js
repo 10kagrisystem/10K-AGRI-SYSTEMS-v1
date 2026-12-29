@@ -126,6 +126,7 @@ import {
   generatePendingInvitePass,
   getBomTypeMeta,
   getIngredientKindMeta,
+  groupSkuSummariesByProduct,
   inferBomType,
   inferMaterialSector,
   inferMovementTag,
@@ -2819,6 +2820,57 @@ test("buildBomCreatePayload and buildRawMaterialCreatePayload guard NaN, preserv
   assert.equal(raw.usageSharePct, 10);
   assert.equal(raw.leadTimeDays, 3);
   assert.equal(raw.safetyDays, 0);
+});
+
+test("same-name finished goods across plants allow distinct plant records, avoid double counting, and sum in All Plants summary", () => {
+  const skus = [
+    { id: "sku_sr", productName: "Hog Starter Crumble", section: "SAN ROQUE", standardBagWeightKg: 25, openingStockKg: 500, safetyBufferPct: 0, targetRecoveryPct: 99 },
+    { id: "sku_pd", productName: "Hog Starter Crumble", section: "PANDACAQUI", standardBagWeightKg: 25, openingStockKg: 300, safetyBufferPct: 0, targetRecoveryPct: 99 },
+    { id: "sku_uni", productName: "Layer Mash", section: "SAN ROQUE", standardBagWeightKg: 50, openingStockKg: 1000, safetyBufferPct: 0, targetRecoveryPct: 99 }
+  ];
+
+  // Matching checks both product name and plant when plant is provided
+  assert.equal(findMatchingExistingSku(skus, "Hog Starter Crumble", "SAN ROQUE")?.id, "sku_sr");
+  assert.equal(findMatchingExistingSku(skus, "Hog Starter Crumble", "PANDACAQUI")?.id, "sku_pd");
+  assert.equal(findMatchingExistingSku(skus, "Hog Starter Crumble", "SELECTA"), null);
+  assert.equal(findMatchingExistingSku(skus, "Hog Starter Crumble", "")?.id, "sku_sr");
+
+  const batches = [
+    { date: "2026-12-20", productName: "Hog Starter Crumble", section: "SAN ROQUE", expectedWeightKg: 1000, actualRecoveredKg: 1000 },
+    { date: "2026-12-20", productName: "Hog Starter Crumble", section: "PANDACAQUI", expectedWeightKg: 200, actualRecoveredKg: 200 }
+  ];
+  const dispatches = [
+    { date: "2026-12-21", productName: "Hog Starter Crumble", sourcePlant: "SAN ROQUE", bagsDispatched: 4, totalWeightKg: 100 }
+  ];
+  const orders = [
+    { id: "o_sr", productName: "Hog Starter Crumble", section: "SAN ROQUE", totalWeightKg: 400, dispatchedWeightKg: 0, status: "Open" },
+    { id: "o_legacy", productName: "Hog Starter Crumble", section: "", totalWeightKg: 50, dispatchedWeightKg: 0, status: "Open" }
+  ];
+
+  const summaries = computeSkuSummaries({ skus, batches, dispatches, orders });
+  const sr = summaries.find((s) => s.sku.id === "sku_sr");
+  const pd = summaries.find((s) => s.sku.id === "sku_pd");
+  assert.equal(sr.availableStockKg, 1400); // 500 + 1000 - 100
+  assert.equal(pd.availableStockKg, 500);  // 300 + 200 (not double-counted!)
+  assert.equal(sr.openOrdersKg, 450);      // 400 (SR) + 50 (legacy assigned once)
+  assert.equal(pd.openOrdersKg, 0);
+
+  const grouped = groupSkuSummariesByProduct(summaries);
+  assert.equal(grouped.length, 2);
+  const hog = grouped.find((g) => g.sku.productName === "Hog Starter Crumble");
+  const layer = grouped.find((g) => g.sku.productName === "Layer Mash");
+  assert.equal(hog.isAggregated, true);
+  assert.equal(hog.plantCount, 2);
+  assert.equal(hog.availableStockKg, 1900);
+  assert.equal(hog.availableBags, 76);
+  assert.equal(hog.openOrdersKg, 450);
+  assert.equal(layer.isAggregated, false);
+
+  const snapAll = buildFinishedGoodsSnapshotPayload(summaries, "ALL", "2026-12-28");
+  const combinedTable = snapAll.tables.find((t) => t.leftHeader === "ALL PLANTS COMBINED");
+  assert.ok(combinedTable);
+  const hogRow = combinedTable.rows.find((r) => r.label.includes("Hog Starter Crumble"));
+  assert.equal(hogRow.value, "76");
 });
 
 

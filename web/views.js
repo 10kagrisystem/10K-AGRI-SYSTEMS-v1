@@ -33,6 +33,7 @@ import {
   getMaterialSectorBadgeMeta,
   getSnapshotBranchKeys,
   getWorkspaceSyncErrorSummary,
+  groupSkuSummariesByProduct,
   inferBomType,
   inferMaterialSector,
   inferMovementTag,
@@ -49,7 +50,7 @@ import {
   summarizeSelectedOrders,
   summarizeSelectedSkus,
   todayIsoDate
-} from "./operations.js?v=20261228f";
+} from "./operations.js?v=20261228g";
 
 function buildProductSectionMap(skus = []) {
   const map = new Map();
@@ -197,7 +198,8 @@ export function renderSummaryTab(state, summaries, kpis) {
       })
     : kpis;
 
-  const criticalList = scopedSummaries.filter((s) => s.status === "Critical" || s.status === "Low Watch").slice(0, 8);
+  const watchlistSource = isPlantFiltered ? scopedSummaries : groupSkuSummariesByProduct(scopedSummaries);
+  const criticalList = watchlistSource.filter((s) => s.status === "Critical" || s.status === "Low Watch").slice(0, 8);
   const openOrders = scopedOrders.filter((o) => o.status === "Open" || o.status === "Partially Dispatched").slice(0, 8);
   const forecasts = computeRawMaterialForecasts({
     materials: state.rawMaterials,
@@ -315,7 +317,7 @@ export function renderSummaryTab(state, summaries, kpis) {
                 ${criticalList
                   .map(
                     (s) => `<tr>
-                      <td><strong>${escapeHtml(s.sku.productName)}</strong><div style="font-size:11px;color:var(--muted)">${escapeHtml(s.sku.section)}</div></td>
+                      <td><strong>${escapeHtml(s.sku.productName)}</strong><div style="font-size:11px;color:var(--muted)">${escapeHtml(s.isAggregated ? `All Plants (${s.plantCount}): ${s.plantNames.join(", ")}` : s.sku.section)}</div></td>
                       <td>${formatNum(s.availableBags, 1)} b (${formatNum(s.availableStockKg, 0)} kg)</td>
                       <td>${s.suggestedBags > 0 ? `${s.suggestedBags} b` : "—"}</td>
                       <td>${statusPill(s.status)}</td>
@@ -446,15 +448,21 @@ export function renderFinishedGoodsSnapshotView(state, summaries, kpis = null) {
 
 export function renderInventoryTab(state, summaries, activeRole) {
   const q = state.searchText.toLowerCase();
-  const rows = summaries.filter((s) => {
+  const isAllPlantsView = (state.sectionFilter || "ALL") === "ALL";
+  const matchingRawRows = summaries.filter((s) => {
     const matchesSearch =
       !q ||
       s.sku.productName.toLowerCase().includes(q) ||
       s.sku.section.toLowerCase().includes(q);
-    const matchesSec = state.sectionFilter === "ALL" || s.sku.section === state.sectionFilter;
-    const matchesStatus = state.inventoryStatusFilter === "ALL" || s.status === state.inventoryStatusFilter;
-    return matchesSearch && matchesSec && matchesStatus;
+    const matchesSec = isAllPlantsView || s.sku.section === state.sectionFilter;
+    return matchesSearch && matchesSec;
   });
+  const groupedAllRows = isAllPlantsView ? groupSkuSummariesByProduct(matchingRawRows) : matchingRawRows;
+  const rows = groupedAllRows.filter(
+    (s) => state.inventoryStatusFilter === "ALL" || s.status === state.inventoryStatusFilter
+  );
+  const hasCombinedRows = isAllPlantsView && rows.some((s) => s.isAggregated);
+  const selectableRows = rows.filter((s) => !s.isAggregated);
   const invSubTab = state.inventorySubTab === "snapshot" ? "snapshot" : "stock";
 
   const topTabsHtml = `
@@ -472,8 +480,8 @@ export function renderInventoryTab(state, summaries, activeRole) {
   }
 
   const selectedIds = state.selectedSkuIds instanceof Set ? state.selectedSkuIds : new Set();
-  const visibleSelectedCount = rows.filter((s) => selectedIds.has(s.sku.id)).length;
-  const allVisibleSelected = rows.length > 0 && visibleSelectedCount === rows.length;
+  const visibleSelectedCount = selectableRows.filter((s) => selectedIds.has(s.sku.id)).length;
+  const allVisibleSelected = selectableRows.length > 0 && visibleSelectedCount === selectableRows.length;
   const skuSelectionSummary = summarizeSelectedSkus(summaries, selectedIds);
   const hasSkuSelection = skuSelectionSummary.totalCount > 0;
   const hiddenSkuSelectedCount = Math.max(0, skuSelectionSummary.totalCount - visibleSelectedCount);
@@ -482,7 +490,7 @@ export function renderInventoryTab(state, summaries, activeRole) {
     ${topTabsHtml}
     <div class="card" style="display:grid; gap:12px;">
       <div class="section-head" style="margin-bottom:0;">
-        <h3>Finished Goods &amp; SKU Stock (${rows.length})</h3>
+        <h3>Finished Goods &amp; SKU Stock (${hasCombinedRows ? `${rows.length} products • ${matchingRawRows.length} plant entries` : rows.length})</h3>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <input id="tab-search" class="search-input" placeholder="Filter product or plant..." value="${escapeHtml(state.searchText)}" />
           <button type="button" id="inv-open-snapshot-btn" class="btn btn-sm">Snapshot</button>
@@ -566,13 +574,38 @@ export function renderInventoryTab(state, summaries, activeRole) {
 
       <div class="table-wrap">
         <table>
-          <thead><tr>${activeRole.canWriteOperations ? `<th class="col-select no-print"><input type="checkbox" id="inv-select-all" class="order-select-chk" ${allVisibleSelected ? "checked" : ""} ${rows.length ? "" : "disabled"} title="Select all visible SKUs" aria-label="Select all visible SKUs" /></th>` : ""}<th>Product</th><th>Section</th><th>Available</th><th>Open Orders</th><th>Need to Mill</th><th>Cover</th><th>Status</th><th class="col-actions-sticky">Actions</th></tr></thead>
+          <thead><tr>${activeRole.canWriteOperations ? `<th class="col-select no-print"><input type="checkbox" id="inv-select-all" class="order-select-chk" ${allVisibleSelected ? "checked" : ""} ${selectableRows.length ? "" : "disabled"} title="Select all visible single-plant SKUs" aria-label="Select all visible SKUs" /></th>` : ""}<th>Product</th><th>Section</th><th>Available</th><th>Open Orders</th><th>Need to Mill</th><th>Cover</th><th>Status</th><th class="col-actions-sticky">Actions</th></tr></thead>
           <tbody>
             ${
               rows.length
                 ? rows
                     .map(
                       (s) => {
+                        if (s.isAggregated) {
+                          const plantChips = s.plantBreakdown
+                            .map(
+                              (p) =>
+                                `<button type="button" class="pill pill-neutral" data-inv-filter-plant="${escapeHtml(p.sku.section)}" title="Open ${escapeHtml(p.sku.section)} to edit, schedule, or delete" style="cursor:pointer; font-size:10.5px; padding:2px 7px; border:1px solid var(--border);">${escapeHtml(p.sku.section)}: ${formatNum(p.availableBags, 1)}b (${formatNum(p.availableStockKg, 0)} kg)</button>`
+                            )
+                            .join("");
+                          return `<tr>
+                          ${activeRole.canWriteOperations ? `<td class="col-select no-print"><span title="Filter by plant to select individual SKUs" style="font-size:10px; color:var(--muted);">Σ</span></td>` : ""}
+                          <td>
+                            <strong>${escapeHtml(s.sku.productName)}</strong>
+                            <div style="font-size:11px;color:var(--muted)">${s.hasMixedBagWeights ? "Mixed bag wt" : `${s.sku.standardBagWeightKg}kg/bag`} • Rec ${formatNum(s.avgRecoveryPct, 1)}% • Combined total</div>
+                            <div style="display:flex; gap:4px; flex-wrap:wrap; margin-top:4px;">${plantChips}</div>
+                          </td>
+                          <td><strong>All Plants (${s.plantCount})</strong></td>
+                          <td><strong>${formatNum(s.availableBags, 1)} bags</strong><div style="font-size:11px;color:var(--muted)">${formatNum(s.availableStockKg, 0)} kg</div></td>
+                          <td>${formatNum(s.openOrdersKg, 0)} kg</td>
+                          <td>${s.suggestedBags > 0 ? `${s.suggestedBags} bags (${formatNum(s.netProductionNeededKg, 0)} kg)` : "—"}</td>
+                          <td>${Number.isFinite(s.daysOfCover) ? `${formatNum(s.daysOfCover, 1)} d` : "—"}</td>
+                          <td>${statusPill(s.status)}</td>
+                          <td class="action-cell col-actions-sticky">
+                            <span style="font-size:11px; color:var(--muted);">Click a plant chip to edit</span>
+                          </td>
+                        </tr>`;
+                        }
                         const isChecked = selectedIds.has(s.sku.id);
                         return `<tr class="${isChecked ? "tr-selected" : ""}">
                         ${

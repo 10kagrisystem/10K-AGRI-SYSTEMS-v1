@@ -151,19 +151,19 @@ import {
   sanitizePlantSectionsList,
   summarizeSelectedOrders,
   todayIsoDate
-} from "./operations.js?v=20261228f";
+} from "./operations.js?v=20261228g";
 import {
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261228f";
+} from "./snapshot.js?v=20261228g";
 import {
   buildGoogleSheetTabsData,
   createGoogleSpreadsheet,
   getGoogleSpreadsheetMeta,
   listDriveSpreadsheets,
   syncWorkspaceToGoogleSheet
-} from "./sheets.js?v=20261228f";
+} from "./sheets.js?v=20261228g";
 import {
   escapeHtml,
   formatNum,
@@ -184,7 +184,7 @@ import {
   renderScheduleTab,
   renderSummaryTab,
   renderTeamTab
-} from "./views.js?v=20261228f";
+} from "./views.js?v=20261228g";
 import {
   closeModal,
   openAdjustRawModal,
@@ -223,7 +223,7 @@ import {
   openSelectiveResetModal,
   openSkuModal,
   openSkuTemplateModal
-} from "./modals.js?v=20261228f";
+} from "./modals.js?v=20261228g";
 
 const firebaseApp = initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(firebaseApp);
@@ -5463,14 +5463,27 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
 
   const getFilteredInventoryRows = () => {
     const q = state.searchText.toLowerCase();
-    return summaries.filter((s) => {
+    const isAll = (state.sectionFilter || "ALL") === "ALL";
+    const matching = summaries.filter((s) => {
       const matchesSearch =
         !q ||
         s.sku.productName.toLowerCase().includes(q) ||
         s.sku.section.toLowerCase().includes(q);
-      const matchesSec = state.sectionFilter === "ALL" || s.sku.section === state.sectionFilter;
-      const matchesStatus = state.inventoryStatusFilter === "ALL" || s.status === state.inventoryStatusFilter;
-      return matchesSearch && matchesSec && matchesStatus;
+      const matchesSec = isAll || s.sku.section === state.sectionFilter;
+      return matchesSearch && matchesSec;
+    });
+    if (!isAll) {
+      return matching.filter((s) => state.inventoryStatusFilter === "ALL" || s.status === state.inventoryStatusFilter);
+    }
+    const countsByName = new Map();
+    matching.forEach((s) => {
+      const k = String(s.sku?.productName || "").trim().toLowerCase();
+      countsByName.set(k, (countsByName.get(k) || 0) + 1);
+    });
+    return matching.filter((s) => {
+      const k = String(s.sku?.productName || "").trim().toLowerCase();
+      if ((countsByName.get(k) || 0) > 1) return false;
+      return state.inventoryStatusFilter === "ALL" || s.status === state.inventoryStatusFilter;
     });
   };
 
@@ -5554,6 +5567,15 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
     btn.onclick = () => {
       const sku = state.skus.find((s) => s.id === btn.dataset.deleteSku);
       if (sku) confirmDeleteSingleSku(sku);
+    };
+  });
+
+  viewRoot.querySelectorAll("[data-inv-filter-plant]").forEach((btn) => {
+    btn.onclick = () => {
+      const targetPlant = btn.dataset.invFilterPlant;
+      if (!targetPlant) return;
+      setActivePlantFilter(targetPlant);
+      render();
     };
   });
 

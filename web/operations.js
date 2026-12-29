@@ -1462,15 +1462,49 @@ export function computeSkuSummaries({
   const refDateStr = allDates.length ? allDates[allDates.length - 1] : todayIsoDate();
   const lookbackStartStr = addDaysIsoDate(refDateStr, -(safeLookback - 1));
 
+  const skuGroupsByName = new Map();
+  for (const sku of skus) {
+    const key = String(sku.productName || "").trim().toLowerCase();
+    if (!key) continue;
+    if (!skuGroupsByName.has(key)) skuGroupsByName.set(key, []);
+    skuGroupsByName.get(key).push(sku);
+  }
+
   return skus.map((sku) => {
     const skuKey = String(sku.productName || "").trim().toLowerCase();
-    const skuBatches = batches.filter((b) => String(b.productName || "").trim().toLowerCase() === skuKey);
-    const skuDispatches = dispatches.filter((d) => String(d.productName || "").trim().toLowerCase() === skuKey);
-    const skuReprocess = reprocessItems.filter((r) => String(r.productName || "").trim().toLowerCase() === skuKey);
+    const skuSecLower = String(sku.section || "").trim().toLowerCase();
+    const sameNameSkus = skuGroupsByName.get(skuKey) || [sku];
+    const isSharedAcrossPlants = sameNameSkus.length > 1;
+    const isFirstForProduct = sameNameSkus[0]?.id
+      ? sameNameSkus[0].id === sku.id
+      : sameNameSkus[0] === sku;
+    const matchesSkuPlant = (recordPlant) => {
+      if (!isSharedAcrossPlants) return true;
+      const recLower = String(recordPlant || "").trim().toLowerCase();
+      if (!recLower) return isFirstForProduct;
+      if (recLower === skuSecLower) return true;
+      const hasExactOwner = sameNameSkus.some(
+        (x) => String(x.section || "").trim().toLowerCase() === recLower
+      );
+      return !hasExactOwner && isFirstForProduct;
+    };
+
+    const skuBatches = batches.filter(
+      (b) => String(b.productName || "").trim().toLowerCase() === skuKey && matchesSkuPlant(b.section)
+    );
+    const skuDispatches = dispatches.filter(
+      (d) =>
+        String(d.productName || "").trim().toLowerCase() === skuKey &&
+        matchesSkuPlant(d.sourcePlant || d.section)
+    );
+    const skuReprocess = reprocessItems.filter(
+      (r) => String(r.productName || "").trim().toLowerCase() === skuKey && matchesSkuPlant(r.section)
+    );
     const skuOpenOrders = orders.filter(
       (o) =>
         String(o.productName || "").trim().toLowerCase() === skuKey &&
-        (o.status === "Open" || o.status === "Partially Dispatched")
+        (o.status === "Open" || o.status === "Partially Dispatched") &&
+        matchesSkuPlant(o.section)
     );
 
     const openingStockKg = Number(sku.openingStockKg || 0);
@@ -1573,6 +1607,135 @@ export function computeSkuSummaries({
     if (rDiff !== 0) return rDiff;
     if (b.netProductionNeededKg !== a.netProductionNeededKg) return b.netProductionNeededKg - a.netProductionNeededKg;
     return String(a.sku.productName || "").localeCompare(String(b.sku.productName || ""));
+  });
+}
+
+export function groupSkuSummariesByProduct(summaries = []) {
+  const byName = new Map();
+  for (const s of summaries || []) {
+    const name = String(s?.sku?.productName || "").trim();
+    const key = name.toLowerCase();
+    if (!key) continue;
+    if (!byName.has(key)) byName.set(key, []);
+    byName.get(key).push(s);
+  }
+
+  const grouped = [];
+  for (const entries of byName.values()) {
+    if (entries.length === 1) {
+      const single = entries[0];
+      grouped.push({
+        ...single,
+        isAggregated: false,
+        plantCount: 1,
+        plantNames: [single.sku?.section || ""],
+        plantBreakdown: [single],
+        skuIds: [single.sku?.id || ""]
+      });
+      continue;
+    }
+
+    const sortedEntries = [...entries].sort((a, b) =>
+      String(a.sku?.section || "").localeCompare(String(b.sku?.section || ""))
+    );
+    const first = sortedEntries[0];
+    const sumNum = (getter) => sortedEntries.reduce((sum, item) => sum + Number(getter(item) || 0), 0);
+
+    const openingStockKg = sumNum((x) => x.openingStockKg);
+    const recoveredKg = sumNum((x) => x.recoveredKg);
+    const dispatchedKg = sumNum((x) => x.dispatchedKg);
+    const availableStockKg = sumNum((x) => x.availableStockKg);
+    const availableBags = sumNum((x) => x.availableBags);
+    const avgDailyDispatchKg = sumNum((x) => x.avgDailyDispatchKg);
+    const openOrdersKg = sumNum((x) => x.openOrdersKg);
+    const safetyBufferKg = sumNum((x) => x.safetyBufferKg);
+    const netProductionNeededKg = sumNum((x) => x.netProductionNeededKg);
+    const suggestedBags = Math.round(sumNum((x) => x.suggestedBags));
+    const pendingReprocessKg = sumNum((x) => x.pendingReprocessKg);
+    const pendingReprocessBags = sumNum((x) => x.pendingReprocessBags);
+    const pendingFastActionCount = sumNum((x) => x.pendingFastActionCount);
+    const reprocessedKg = sumNum((x) => x.reprocessedKg);
+    const reprocessedBags = sumNum((x) => x.reprocessedBags);
+    const damagedReprocessKg = sumNum((x) => x.damagedReprocessKg);
+
+    const daysOfCover = avgDailyDispatchKg > 0 ? Math.max(0, availableStockKg) / avgDailyDispatchKg : Infinity;
+
+    const recoveredEntries = sortedEntries.filter((x) => Number(x.recoveredKg || 0) > 0);
+    const totalRecWt = recoveredEntries.reduce((sum, x) => sum + Number(x.recoveredKg || 0), 0);
+    const avgRecoveryPct =
+      totalRecWt > 0
+        ? recoveredEntries.reduce((sum, x) => sum + Number(x.avgRecoveryPct || 100) * Number(x.recoveredKg || 0), 0) /
+          totalRecWt
+        : sortedEntries.reduce((sum, x) => sum + Number(x.avgRecoveryPct || 100), 0) / sortedEntries.length;
+
+    let status = "Healthy";
+    if (
+      availableStockKg <= 0 ||
+      availableStockKg < openOrdersKg ||
+      (avgDailyDispatchKg > 0 && daysOfCover < 3) ||
+      sortedEntries.some((x) => x.status === "Critical")
+    ) {
+      status = "Critical";
+    } else if (
+      netProductionNeededKg > 0 ||
+      (avgDailyDispatchKg > 0 && daysOfCover < 7) ||
+      sortedEntries.some((x) => x.status === "Low Watch")
+    ) {
+      status = "Low Watch";
+    }
+
+    let recommendedPriority = null;
+    if (status === "Critical") recommendedPriority = "Urgent";
+    else if (openOrdersKg > availableStockKg) recommendedPriority = "Order-Driven";
+    else if (netProductionNeededKg > 0) recommendedPriority = "Buffer Top-Up";
+
+    const uniqueBagWeights = [
+      ...new Set(sortedEntries.map((x) => Number(x.sku?.standardBagWeightKg || 25)))
+    ];
+
+    grouped.push({
+      sku: {
+        ...first.sku,
+        id: first.sku?.id || "",
+        productName: first.sku?.productName || "",
+        section: `${sortedEntries.length} Plants`,
+        standardBagWeightKg: uniqueBagWeights.length === 1 ? uniqueBagWeights[0] : first.sku?.standardBagWeightKg || 25
+      },
+      openingStockKg,
+      recoveredKg,
+      dispatchedKg,
+      availableStockKg,
+      availableBags,
+      avgDailyDispatchKg,
+      daysOfCover,
+      openOrdersKg,
+      safetyBufferKg,
+      netProductionNeededKg,
+      suggestedBags,
+      avgRecoveryPct,
+      recommendedPriority,
+      status,
+      pendingReprocessKg,
+      pendingReprocessBags,
+      pendingFastActionCount,
+      reprocessedKg,
+      reprocessedBags,
+      damagedReprocessKg,
+      isAggregated: true,
+      hasMixedBagWeights: uniqueBagWeights.length > 1,
+      plantCount: sortedEntries.length,
+      plantNames: sortedEntries.map((x) => x.sku?.section || ""),
+      plantBreakdown: sortedEntries,
+      skuIds: sortedEntries.map((x) => x.sku?.id || "").filter(Boolean)
+    });
+  }
+
+  return grouped.sort((a, b) => {
+    const rank = (p) => (p === "Urgent" ? 0 : p === "Order-Driven" ? 1 : p === "Buffer Top-Up" ? 2 : 99);
+    const rDiff = rank(a.recommendedPriority) - rank(b.recommendedPriority);
+    if (rDiff !== 0) return rDiff;
+    if (b.netProductionNeededKg !== a.netProductionNeededKg) return b.netProductionNeededKg - a.netProductionNeededKg;
+    return String(a.sku?.productName || "").localeCompare(String(b.sku?.productName || ""));
   });
 }
 
@@ -3239,12 +3402,13 @@ export function findMatchingExistingSku(existingSkus = [], productName = "", sec
   if (!nameLower) return null;
   const secUpper = String(section || "").trim().toUpperCase();
   if (secUpper) {
-    const exactBoth = existingSkus.find(
-      (s) =>
-        String(s?.productName || "").trim().toLowerCase() === nameLower &&
-        String(s?.section || "").trim().toUpperCase() === secUpper
+    return (
+      existingSkus.find(
+        (s) =>
+          String(s?.productName || "").trim().toLowerCase() === nameLower &&
+          String(s?.section || "").trim().toUpperCase() === secUpper
+      ) || null
     );
-    if (exactBoth) return exactBoth;
   }
   return existingSkus.find(
     (s) => String(s?.productName || "").trim().toLowerCase() === nameLower
@@ -3800,6 +3964,29 @@ export function buildFinishedGoodsSnapshotPayload(
 
   const totalBags = filtered.reduce((sum, r) => sum + Math.max(0, Number(r.availableBags || 0)), 0);
   const totalKg = filtered.reduce((sum, r) => sum + Math.max(0, Number(r.availableStockKg || 0)), 0);
+
+  if (cleanFilter === "ALL") {
+    const combined = groupSkuSummariesByProduct(filtered);
+    if (combined.some((r) => r.isAggregated)) {
+      const sortedCombined = [...combined].sort((a, b) =>
+        String(a.sku?.productName || "").toLowerCase().localeCompare(String(b.sku?.productName || "").toLowerCase())
+      );
+      tables.push({
+        leftHeader: "ALL PLANTS COMBINED",
+        rightHeaderTop: "TOTAL",
+        rightHeaderBottom: `INVENTORY (${invDayTag})`,
+        rows: sortedCombined.map((r) => ({
+          label: r.isAggregated
+            ? `${r.sku?.productName || ""} (${r.plantCount} plants)`
+            : r.sku?.productName || "",
+          value: formatBags(r.availableBags)
+        })),
+        totalLabel: "GRAND TOTAL ALL PLANTS",
+        totalValue: `${formatBags(totalBags)} bags (${formatKg(totalKg)} kg)`
+      });
+    }
+  }
+
   const plantSlug = cleanFilter.replace(/\s+/g, "_");
   const stamp = formatSnapshotStamp(now);
 

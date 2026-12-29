@@ -68,13 +68,13 @@ import {
   stripBomTypeTag,
   todayIsoDate,
   validateSelectiveResetInput
-} from "./operations.js?v=20261228f";
+} from "./operations.js?v=20261228g";
 import {
   canvasToBlob,
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261228f";
+} from "./snapshot.js?v=20261228g";
 
 function getPlantOptions(state, currentValue = "") {
   const base = resolveWorkspacePlants(state || {});
@@ -434,6 +434,7 @@ export function openSkuModal(state, existingSku, actions) {
         <div class="form-field">
           <label>Product Name</label>
           <input name="productName" value="${escapeAttr(s.productName)}" placeholder="e.g., Hog Starter Crumble" required />
+          <div style="font-size:11px; color:var(--muted); margin-top:3px;">Same product name can be added in different plants — All Plants summary automatically sums them up.</div>
         </div>
         <div class="form-row-2">
           <div class="form-field">
