@@ -42,20 +42,22 @@ import {
   inferMovementTag,
   isMaterialFlaggedForRestock,
   isMaterialFromProduction,
+  moveSidebarTabByOffset,
   normalizeCustomMaterialAdjustments,
+  normalizeSidebarTabPrefs,
   parseBulkSkuCsv,
   resolveWorkspacePlants,
   sanitizePlantName,
   stripBomTypeTag,
   todayIsoDate,
   validateSelectiveResetInput
-} from "./operations.js?v=20261228a";
+} from "./operations.js?v=20261228b";
 import {
   canvasToBlob,
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261228a";
+} from "./snapshot.js?v=20261228b";
 
 function getPlantOptions(state, currentValue = "") {
   const base = resolveWorkspacePlants(state || {});
@@ -7219,6 +7221,189 @@ export function openManagePlantsModal(state, actions) {
     }
   );
 }
+
+const CORE_OPS_TAB_IDS = new Set([
+  "summary",
+  "daily_log",
+  "inventory",
+  "orders",
+  "dispatched",
+  "schedule",
+  "recovery",
+  "materials",
+  "bom"
+]);
+
+export function openCustomizeTabsModal(tabs = [], currentPrefs = null, onSave) {
+  const tabById = new Map(tabs.map((t) => [t.id, t]));
+  const defaultIds = tabs.map((t) => t.id);
+  const initial = normalizeSidebarTabPrefs(currentPrefs, defaultIds);
+  let draftOrder = [...initial.order];
+  let draftHidden = new Set(initial.hidden);
+  let dragSourceId = "";
+
+  openModal(
+    "Customize Sidebar Tabs",
+    `<div id="customize-tabs-root" class="form-grid" style="gap:12px;"></div>`,
+    (root) => {
+      root.querySelector(".modal")?.classList.add("modal-wide");
+      const container = root.querySelector("#customize-tabs-root");
+
+      const draw = () => {
+        const visibleCount = draftOrder.length - draftHidden.size;
+        container.innerHTML = `
+          <div style="font-size:12.5px; color:var(--muted);">
+            Check the tabs you want to see in the left sidebar. Drag rows using <strong>⋮⋮</strong> or use the <strong>▲ / ▼</strong> arrows to sort them in any order.
+          </div>
+
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+            <span class="pill pill-healthy">${visibleCount} of ${draftOrder.length} tabs visible</span>
+            <div class="action-cell">
+              <button type="button" id="tabs-show-all-btn" class="btn btn-sm">Show All</button>
+              <button type="button" id="tabs-core-only-btn" class="btn btn-sm">Core Ops Only</button>
+              <button type="button" id="tabs-reset-default-btn" class="btn btn-sm">Reset Default</button>
+            </div>
+          </div>
+
+          <div class="tab-customizer-list" id="tab-customizer-list">
+            ${draftOrder
+              .map((id, idx) => {
+                const tab = tabById.get(id);
+                if (!tab) return "";
+                const isHidden = draftHidden.has(id);
+                const disableUncheck = !isHidden && visibleCount <= 1;
+                return `
+                  <div
+                    class="tab-customizer-row ${isHidden ? "is-hidden" : ""}"
+                    draggable="true"
+                    data-tab-row="${escapeAttr(id)}"
+                  >
+                    <span class="tab-customizer-handle" title="Drag to reorder" aria-hidden="true">⋮⋮</span>
+                    <label class="tab-customizer-check">
+                      <input
+                        type="checkbox"
+                        data-tab-toggle="${escapeAttr(id)}"
+                        ${!isHidden ? "checked" : ""}
+                        ${disableUncheck ? "disabled title='At least one tab must remain visible'" : ""}
+                      />
+                      <span style="display:grid; min-width:0;">
+                        <span>${escapeAttr(tab.label)}</span>
+                        <span class="tab-customizer-meta">${escapeAttr(tab.subtitle || "")}</span>
+                      </span>
+                    </label>
+                    <div class="tab-customizer-arrows">
+                      <button type="button" data-tab-move="${escapeAttr(id)}" data-move-offset="-1" title="Move up" aria-label="Move ${escapeAttr(tab.label)} up" ${idx === 0 ? "disabled" : ""}>▲</button>
+                      <button type="button" data-tab-move="${escapeAttr(id)}" data-move-offset="1" title="Move down" aria-label="Move ${escapeAttr(tab.label)} down" ${idx === draftOrder.length - 1 ? "disabled" : ""}>▼</button>
+                    </div>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+
+          <div style="display:flex; justify-content:flex-end; align-items:center; gap:8px; flex-wrap:wrap; margin-top:4px;">
+            <button type="button" id="tabs-cancel-btn" class="btn btn-sm">Cancel</button>
+            <button type="button" id="tabs-save-btn" class="btn btn-primary btn-sm">Save Tab Layout</button>
+          </div>
+        `;
+
+        container.querySelector("#tabs-cancel-btn").onclick = closeModal;
+        container.querySelector("#tabs-save-btn").onclick = () => {
+          const finalPrefs = normalizeSidebarTabPrefs(
+            { order: draftOrder, hidden: Array.from(draftHidden) },
+            defaultIds
+          );
+          onSave?.(finalPrefs);
+          closeModal();
+        };
+
+        container.querySelector("#tabs-show-all-btn").onclick = () => {
+          draftHidden = new Set();
+          draw();
+        };
+
+        container.querySelector("#tabs-core-only-btn").onclick = () => {
+          const nextHidden = new Set(draftOrder.filter((id) => !CORE_OPS_TAB_IDS.has(id)));
+          if (nextHidden.size < draftOrder.length) draftHidden = nextHidden;
+          draw();
+        };
+
+        container.querySelector("#tabs-reset-default-btn").onclick = () => {
+          draftOrder = [...defaultIds];
+          draftHidden = new Set();
+          draw();
+        };
+
+        container.querySelectorAll("[data-tab-toggle]").forEach((cb) => {
+          cb.onchange = () => {
+            const id = cb.dataset.tabToggle;
+            if (cb.checked) {
+              draftHidden.delete(id);
+            } else if (draftOrder.length - draftHidden.size > 1) {
+              draftHidden.add(id);
+            }
+            draw();
+          };
+        });
+
+        container.querySelectorAll("[data-tab-move]").forEach((btn) => {
+          btn.onclick = () => {
+            const id = btn.dataset.tabMove;
+            const offset = Number(btn.dataset.moveOffset || 0);
+            draftOrder = moveSidebarTabByOffset(draftOrder, id, offset);
+            draw();
+          };
+        });
+
+        container.querySelectorAll("[data-tab-row]").forEach((row) => {
+          const id = row.dataset.tabRow;
+          row.ondragstart = (e) => {
+            dragSourceId = id;
+            row.classList.add("dragging");
+            if (e.dataTransfer) {
+              e.dataTransfer.effectAllowed = "move";
+              e.dataTransfer.setData("text/plain", id);
+            }
+          };
+          row.ondragend = () => {
+            dragSourceId = "";
+            container.querySelectorAll("[data-tab-row]").forEach((r) => {
+              r.classList.remove("dragging", "drag-over-top", "drag-over-bottom");
+            });
+          };
+          row.ondragover = (e) => {
+            if (!dragSourceId || dragSourceId === id) return;
+            e.preventDefault();
+            const rect = row.getBoundingClientRect();
+            const after = e.clientY > rect.top + rect.height / 2;
+            row.classList.toggle("drag-over-top", !after);
+            row.classList.toggle("drag-over-bottom", after);
+          };
+          row.ondragleave = () => {
+            row.classList.remove("drag-over-top", "drag-over-bottom");
+          };
+          row.ondrop = (e) => {
+            e.preventDefault();
+            const src = dragSourceId || e.dataTransfer?.getData("text/plain") || "";
+            if (!src || src === id) return;
+            const rect = row.getBoundingClientRect();
+            const dropAfter = e.clientY > rect.top + rect.height / 2;
+            const withoutSrc = draftOrder.filter((x) => x !== src);
+            let targetIdx = withoutSrc.indexOf(id);
+            if (targetIdx === -1) return;
+            if (dropAfter) targetIdx += 1;
+            withoutSrc.splice(targetIdx, 0, src);
+            draftOrder = withoutSrc;
+            draw();
+          };
+        });
+      };
+
+      draw();
+    }
+  );
+}
+
 
 
 

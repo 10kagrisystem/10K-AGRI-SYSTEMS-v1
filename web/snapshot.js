@@ -1,4 +1,4 @@
-import { wrapTextLines } from "./operations.js?v=20261228a";
+import { wrapTextLines } from "./operations.js?v=20261228b";
 
 const FONT_FAMILY = '"Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
 

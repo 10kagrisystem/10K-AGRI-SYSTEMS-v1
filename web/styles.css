@@ -208,6 +208,211 @@ body {
   border-radius: 999px;
 }
 
+.nav-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 6px 0;
+  gap: 8px;
+}
+
+.nav-section-head span {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.65);
+}
+
+.nav-edit-btn {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.nav-edit-btn:hover {
+  background: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.45);
+}
+
+.nav-btn {
+  gap: 6px;
+  user-select: none;
+}
+
+.nav-btn-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nav-drag-handle {
+  opacity: 0;
+  font-size: 12px;
+  line-height: 1;
+  letter-spacing: -1px;
+  cursor: grab;
+  transition: opacity 0.14s ease;
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.nav-btn:hover .nav-drag-handle,
+.nav-btn:focus-visible .nav-drag-handle {
+  opacity: 0.85;
+}
+
+.nav-btn.active .nav-drag-handle {
+  color: rgba(22, 78, 54, 0.55);
+}
+
+.nav-btn.dragging {
+  opacity: 0.45;
+  outline: 1px dashed rgba(255, 255, 255, 0.65);
+}
+
+.nav-btn.drag-over-top {
+  box-shadow: inset 0 2px 0 #7ce7ac;
+}
+
+.nav-btn.drag-over-bottom {
+  box-shadow: inset 0 -2px 0 #7ce7ac;
+}
+
+.nav-hidden-note {
+  appearance: none;
+  border: 1px dashed rgba(255, 255, 255, 0.26);
+  background: transparent;
+  color: rgba(255, 255, 255, 0.76);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 8px;
+  text-align: left;
+  cursor: pointer;
+  margin-top: 2px;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.nav-hidden-note:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+}
+
+.tab-customizer-list {
+  display: grid;
+  gap: 6px;
+  max-height: 52vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.tab-customizer-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  transition: background 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+}
+
+.tab-customizer-row.is-hidden {
+  opacity: 0.58;
+  background: var(--surface-alt);
+}
+
+.tab-customizer-row.dragging {
+  opacity: 0.4;
+  border-style: dashed;
+}
+
+.tab-customizer-row.drag-over-top {
+  box-shadow: inset 0 2px 0 var(--emerald);
+}
+
+.tab-customizer-row.drag-over-bottom {
+  box-shadow: inset 0 -2px 0 var(--emerald);
+}
+
+.tab-customizer-handle {
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1;
+  cursor: grab;
+  padding: 2px 4px;
+  user-select: none;
+}
+
+.tab-customizer-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.tab-customizer-check input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--emerald);
+  cursor: pointer;
+}
+
+.tab-customizer-meta {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tab-customizer-arrows {
+  display: inline-flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.tab-customizer-arrows button {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--ink);
+  border-radius: 6px;
+  width: 28px;
+  height: 28px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tab-customizer-arrows button:hover:not(:disabled) {
+  border-color: var(--emerald);
+  color: var(--emerald);
+  background: #eaf5ef;
+}
+
+.tab-customizer-arrows button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
 .sidebar-footer {
   margin-top: auto;
   padding-top: 12px;

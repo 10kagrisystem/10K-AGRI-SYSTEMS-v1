@@ -118,13 +118,17 @@ import {
   inferMaterialSector,
   inferMovementTag,
   missingCatalogEntities,
+  moveSidebarTabByOffset,
   normalizeCustomMaterialAdjustments,
   normalizePlantSectionTarget,
+  normalizeSidebarTabPrefs,
   normalizeSnapshotBranchKey,
   normalizeSnapshotBranchSelections,
   normalizeSnapshotModulesList,
   orderedSectionsForNames,
   parseBulkBatchRows,
+  reorderSidebarTabIds,
+  resolveVisibleOrderedTabs,
   stripBomTypeTag,
   parseBulkSkuCsv,
   parseCsvTable,
@@ -2663,6 +2667,40 @@ test("unlimited backtracking helpers preserve long timelines and Google Sheets h
   assert.equal(sanitizeSpreadsheetCell(false), "No");
   assert.equal(sanitizeSpreadsheetCell(123.45678), 123.4568);
   assert.equal(GOOGLE_SHEETS_MODULES.length, 12);
+});
+
+test("sidebar tab customization normalizes prefs, prevents hiding all tabs, and reorders cleanly", () => {
+  const sampleTabs = [
+    { id: "summary", label: "Summary" },
+    { id: "orders", label: "Orders" },
+    { id: "sheets", label: "Google Sheets" },
+    { id: "history", label: "History" }
+  ];
+  const defaultIds = sampleTabs.map((t) => t.id);
+
+  // Unknown IDs dropped, newly added IDs appended, duplicate IDs deduped
+  const norm = normalizeSidebarTabPrefs(
+    { order: ["sheets", "summary", "unknown_tab", "sheets"], hidden: ["history", "bogus"] },
+    defaultIds
+  );
+  assert.deepEqual(norm.order, ["sheets", "summary", "orders", "history"]);
+  assert.deepEqual(norm.hidden, ["history"]);
+
+  // Never allow hiding every tab — keeps first ordered tab visible
+  const allHidden = normalizeSidebarTabPrefs({ order: ["orders", "summary"], hidden: ["summary", "orders", "sheets", "history"] }, defaultIds);
+  assert.equal(allHidden.hidden.includes("orders"), false);
+  assert.equal(allHidden.hidden.length, 3);
+
+  // Resolve visible vs hidden in custom order
+  const resolved = resolveVisibleOrderedTabs(sampleTabs, { order: ["sheets", "orders"], hidden: ["history"] });
+  assert.deepEqual(resolved.visibleTabs.map((t) => t.id), ["sheets", "orders", "summary"]);
+  assert.deepEqual(resolved.hiddenTabs.map((t) => t.id), ["history"]);
+
+  // Drag reorder and arrow offset helpers
+  assert.deepEqual(reorderSidebarTabIds(defaultIds, "history", "summary"), ["history", "summary", "orders", "sheets"]);
+  assert.deepEqual(moveSidebarTabByOffset(defaultIds, "summary", -1), defaultIds);
+  assert.deepEqual(moveSidebarTabByOffset(defaultIds, "orders", 1), ["summary", "sheets", "orders", "history"]);
+  assert.deepEqual(moveSidebarTabByOffset(defaultIds, "sheets", -2), ["sheets", "summary", "orders", "history"]);
 });
 
 

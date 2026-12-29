@@ -6331,3 +6331,76 @@ export function sanitizeSpreadsheetCell(value) {
   return String(value);
 }
 
+export function normalizeSidebarTabPrefs(prefs, defaultTabIds = []) {
+  const validList = Array.from(new Set((Array.isArray(defaultTabIds) ? defaultTabIds : []).map((id) => String(id || "").trim()).filter(Boolean)));
+  const validSet = new Set(validList);
+
+  const rawOrder = Array.isArray(prefs?.order) ? prefs.order : [];
+  const order = [];
+  const seen = new Set();
+  for (const id of rawOrder) {
+    const clean = String(id || "").trim();
+    if (validSet.has(clean) && !seen.has(clean)) {
+      order.push(clean);
+      seen.add(clean);
+    }
+  }
+  // Append any tabs not yet present in saved order so newly added tabs always show up
+  for (const id of validList) {
+    if (!seen.has(id)) {
+      order.push(id);
+      seen.add(id);
+    }
+  }
+
+  const rawHidden = Array.isArray(prefs?.hidden) ? prefs.hidden : [];
+  const hiddenSet = new Set();
+  for (const id of rawHidden) {
+    const clean = String(id || "").trim();
+    if (validSet.has(clean)) hiddenSet.add(clean);
+  }
+  // Always keep at least one tab visible so the user cannot lock themselves out
+  if (order.length > 0 && hiddenSet.size >= order.length) {
+    hiddenSet.delete(order[0]);
+  }
+
+  return {
+    order,
+    hidden: order.filter((id) => hiddenSet.has(id))
+  };
+}
+
+export function resolveVisibleOrderedTabs(tabs = [], prefs = null) {
+  const list = Array.isArray(tabs) ? tabs : [];
+  const defaultIds = list.map((t) => t.id);
+  const byId = new Map(list.map((t) => [t.id, t]));
+  const normalized = normalizeSidebarTabPrefs(prefs, defaultIds);
+  const hiddenSet = new Set(normalized.hidden);
+  const orderedTabs = normalized.order.map((id) => byId.get(id)).filter(Boolean);
+  const visibleTabs = orderedTabs.filter((t) => !hiddenSet.has(t.id));
+  const hiddenTabs = orderedTabs.filter((t) => hiddenSet.has(t.id));
+  return { orderedTabs, visibleTabs, hiddenTabs, prefs: normalized };
+}
+
+export function reorderSidebarTabIds(order = [], sourceId = "", targetId = "") {
+  const list = Array.isArray(order) ? [...order] : [];
+  const srcIdx = list.indexOf(sourceId);
+  const tgtIdx = list.indexOf(targetId);
+  if (srcIdx === -1 || tgtIdx === -1 || srcIdx === tgtIdx) return list;
+  const [moved] = list.splice(srcIdx, 1);
+  list.splice(tgtIdx, 0, moved);
+  return list;
+}
+
+export function moveSidebarTabByOffset(order = [], tabId = "", offset = 0) {
+  const list = Array.isArray(order) ? [...order] : [];
+  const idx = list.indexOf(tabId);
+  if (idx === -1 || !offset) return list;
+  const nextIdx = Math.max(0, Math.min(list.length - 1, idx + offset));
+  if (nextIdx === idx) return list;
+  const [moved] = list.splice(idx, 1);
+  list.splice(nextIdx, 0, moved);
+  return list;
+}
+
+

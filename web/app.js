@@ -131,6 +131,7 @@ import {
   missingCatalogEntities,
   normalizeCustomMaterialAdjustments,
   normalizePlantSectionTarget,
+  normalizeSidebarTabPrefs,
   normalizeSnapshotBranchKey,
   normalizeSnapshotBranchSelections,
   normalizeSnapshotModulesList,
@@ -140,6 +141,7 @@ import {
   readExplicitWorkspaceChoice,
   resolveRole,
   resolveSnapshotModulesForBranch,
+  resolveVisibleOrderedTabs,
   resolveWorkspacePlants,
   resolveWorkspaceSelection,
   resolvedDispatchStatus,
@@ -147,19 +149,19 @@ import {
   sanitizePlantSectionsList,
   summarizeSelectedOrders,
   todayIsoDate
-} from "./operations.js?v=20261228a";
+} from "./operations.js?v=20261228b";
 import {
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261228a";
+} from "./snapshot.js?v=20261228b";
 import {
   buildGoogleSheetTabsData,
   createGoogleSpreadsheet,
   getGoogleSpreadsheetMeta,
   listDriveSpreadsheets,
   syncWorkspaceToGoogleSheet
-} from "./sheets.js?v=20261228a";
+} from "./sheets.js?v=20261228b";
 import {
   escapeHtml,
   formatNum,
@@ -180,7 +182,7 @@ import {
   renderScheduleTab,
   renderSummaryTab,
   renderTeamTab
-} from "./views.js?v=20261228a";
+} from "./views.js?v=20261228b";
 import {
   closeModal,
   openAdjustRawModal,
@@ -192,6 +194,7 @@ import {
   openCompleteScheduleModal,
   openConfirmModal,
   openCustomerModal,
+  openCustomizeTabsModal,
   openDispatchModal,
   openEmailShareModal,
   openFlagReprocessModal,
@@ -212,7 +215,7 @@ import {
   openSelectiveResetModal,
   openSkuModal,
   openSkuTemplateModal
-} from "./modals.js?v=20261228a";
+} from "./modals.js?v=20261228b";
 
 const firebaseApp = initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(firebaseApp);
@@ -324,6 +327,7 @@ const state = {
   dailyArchiveDateFrom: "",
   dailyArchiveDateTo: "",
   dailyArchiveSearch: "",
+  sidebarTabPrefs: null,
   googleSheets: {
     accessToken: "",
     busy: false,
@@ -734,6 +738,26 @@ function writeGoogleSheetsMeta(ownerId, gs) {
       lastSyncSummary: String(gs.lastSyncSummary || "").slice(0, 240)
     };
     localStorage.setItem(`10k_gsheets_meta_${ownerId}`, JSON.stringify(safeMeta));
+  } catch (_) {}
+}
+
+function readSidebarTabPrefs(uid) {
+  if (!uid) return normalizeSidebarTabPrefs(null, TABS.map((t) => t.id));
+  try {
+    const raw = localStorage.getItem(`10k_sidebar_tabs_${uid}`);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return normalizeSidebarTabPrefs(parsed, TABS.map((t) => t.id));
+  } catch (_) {
+    return normalizeSidebarTabPrefs(null, TABS.map((t) => t.id));
+  }
+}
+
+function writeSidebarTabPrefs(uid, prefs) {
+  const normalized = normalizeSidebarTabPrefs(prefs, TABS.map((t) => t.id));
+  state.sidebarTabPrefs = normalized;
+  if (!uid) return;
+  try {
+    localStorage.setItem(`10k_sidebar_tabs_${uid}`, JSON.stringify(normalized));
   } catch (_) {}
 }
 
@@ -4504,14 +4528,89 @@ function render() {
       : `${isShared ? "Shared live workspace" : "Personal live workspace"}${state.workspaceSync.lastSyncTime ? ` • ${state.workspaceSync.lastSyncTime}` : ""}`;
   }
 
+  const { visibleTabs, hiddenTabs, prefs: tabPrefs } = resolveVisibleOrderedTabs(TABS, state.sidebarTabPrefs);
+  const openSidebarCustomizer = () => {
+    openCustomizeTabsModal(TABS, state.sidebarTabPrefs, (nextPrefs) => {
+      writeSidebarTabPrefs(state.user?.uid, nextPrefs);
+      const nextResolved = resolveVisibleOrderedTabs(TABS, nextPrefs);
+      if (!nextResolved.visibleTabs.some((t) => t.id === state.activeTab) && nextResolved.visibleTabs.length) {
+        state.activeTab = nextResolved.visibleTabs[0].id;
+      }
+      render();
+      showToast(`Sidebar updated (${nextResolved.visibleTabs.length} of ${TABS.length} tabs shown).`);
+    });
+  };
+  const customizeTabsBtn = document.getElementById("customize-tabs-btn");
+  if (customizeTabsBtn) customizeTabsBtn.onclick = openSidebarCustomizer;
+
   const navList = document.getElementById("nav-list");
-  navList.innerHTML = TABS.map(
-    (tab) => `<button class="nav-btn ${state.activeTab === tab.id ? "active" : ""}" data-tab="${tab.id}">${escapeHtml(tab.label)}</button>`
-  ).join("");
+  navList.innerHTML =
+    visibleTabs
+      .map(
+        (tab) => `
+          <button
+            class="nav-btn ${state.activeTab === tab.id ? "active" : ""}"
+            data-tab="${tab.id}"
+            draggable="true"
+            title="Click to open • Drag to reorder"
+          >
+            <span class="nav-btn-label">${escapeHtml(tab.label)}</span>
+            <span class="nav-drag-handle" aria-hidden="true">⋮⋮</span>
+          </button>`
+      )
+      .join("") +
+    (hiddenTabs.length
+      ? `<button type="button" id="nav-hidden-tabs-btn" class="nav-hidden-note" title="Show or reorder hidden tabs">+${hiddenTabs.length} hidden • Edit tabs</button>`
+      : "");
+
+  const hiddenNoteBtn = document.getElementById("nav-hidden-tabs-btn");
+  if (hiddenNoteBtn) hiddenNoteBtn.onclick = openSidebarCustomizer;
+
+  let sidebarDragSourceId = "";
   navList.querySelectorAll("[data-tab]").forEach((btn) => {
+    const tabId = btn.dataset.tab;
     btn.onclick = () => {
-      state.activeTab = btn.dataset.tab;
+      state.activeTab = tabId;
       state.searchText = "";
+      render();
+    };
+    btn.ondragstart = (e) => {
+      sidebarDragSourceId = tabId;
+      btn.classList.add("dragging");
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", tabId);
+      }
+    };
+    btn.ondragend = () => {
+      sidebarDragSourceId = "";
+      navList.querySelectorAll("[data-tab]").forEach((el) => {
+        el.classList.remove("dragging", "drag-over-top", "drag-over-bottom");
+      });
+    };
+    btn.ondragover = (e) => {
+      if (!sidebarDragSourceId || sidebarDragSourceId === tabId) return;
+      e.preventDefault();
+      const rect = btn.getBoundingClientRect();
+      const after = e.clientY > rect.top + rect.height / 2;
+      btn.classList.toggle("drag-over-top", !after);
+      btn.classList.toggle("drag-over-bottom", after);
+    };
+    btn.ondragleave = () => {
+      btn.classList.remove("drag-over-top", "drag-over-bottom");
+    };
+    btn.ondrop = (e) => {
+      e.preventDefault();
+      const src = sidebarDragSourceId || e.dataTransfer?.getData("text/plain") || "";
+      if (!src || src === tabId) return;
+      const rect = btn.getBoundingClientRect();
+      const dropAfter = e.clientY > rect.top + rect.height / 2;
+      const withoutSrc = tabPrefs.order.filter((x) => x !== src);
+      let targetIdx = withoutSrc.indexOf(tabId);
+      if (targetIdx === -1) return;
+      if (dropAfter) targetIdx += 1;
+      withoutSrc.splice(targetIdx, 0, src);
+      writeSidebarTabPrefs(state.user?.uid, { order: withoutSrc, hidden: tabPrefs.hidden });
       render();
     };
   });
@@ -7415,9 +7514,11 @@ onAuthStateChanged(auth, (user) => {
     if (state.unsubInvites) state.unsubInvites();
     state.hadSavedWorkspaceChoice = false;
     state.deepLinkApplied = false;
+    state.sidebarTabPrefs = null;
     render();
     return;
   }
+  state.sidebarTabPrefs = readSidebarTabPrefs(user.uid);
   const { savedWorkspaceId, hasExplicitChoice } = readSavedWorkspaceForUser(user.uid);
   state.hadSavedWorkspaceChoice = hasExplicitChoice;
   const initialWs = savedWorkspaceId || user.uid;
