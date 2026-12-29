@@ -93,6 +93,7 @@ body {
   min-height: 100vh;
   display: grid;
   grid-template-columns: 260px 1fr;
+  transition: grid-template-columns 0.18s ease;
 }
 
 .sidebar {
@@ -127,6 +128,31 @@ body {
 
 .brand-text {
   min-width: 0;
+  flex: 1;
+}
+
+.sidebar-toggle-btn {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.sidebar-toggle-btn:hover {
+  background: rgba(255, 255, 255, 0.24);
+  border-color: rgba(255, 255, 255, 0.5);
 }
 
 .sidebar-brand strong {
@@ -243,8 +269,22 @@ body {
 }
 
 .nav-btn {
-  gap: 6px;
+  gap: 8px;
   user-select: none;
+}
+
+.nav-btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  opacity: 0.9;
+}
+
+.nav-btn.active .nav-btn-icon {
+  opacity: 1;
 }
 
 .nav-btn-label {
@@ -420,6 +460,73 @@ body {
   display: grid;
   gap: 8px;
   font-size: 12px;
+}
+
+.signout-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.app-shell.sidebar-collapsed {
+  grid-template-columns: 68px 1fr;
+}
+
+.app-shell.sidebar-collapsed .sidebar {
+  padding: 12px 8px;
+  align-items: center;
+}
+
+.app-shell.sidebar-collapsed .sidebar-brand {
+  flex-direction: column;
+  gap: 8px;
+  padding: 0;
+  width: 100%;
+  justify-content: center;
+}
+
+.app-shell.sidebar-collapsed .brand-logo {
+  height: 28px;
+  max-width: 44px;
+}
+
+.app-shell.sidebar-collapsed .brand-text,
+.app-shell.sidebar-collapsed .workspace-box,
+.app-shell.sidebar-collapsed .nav-section-head,
+.app-shell.sidebar-collapsed .nav-btn-label,
+.app-shell.sidebar-collapsed .nav-drag-handle,
+.app-shell.sidebar-collapsed .nav-hidden-note,
+.app-shell.sidebar-collapsed #signed-in-email,
+.app-shell.sidebar-collapsed #sidebar-sync-line,
+.app-shell.sidebar-collapsed .signout-label {
+  display: none;
+}
+
+.app-shell.sidebar-collapsed .nav-list {
+  width: 100%;
+  justify-items: center;
+  gap: 4px;
+}
+
+.app-shell.sidebar-collapsed .nav-btn {
+  width: 44px;
+  height: 40px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 10px;
+}
+
+.app-shell.sidebar-collapsed .sidebar-footer {
+  width: 100%;
+  justify-items: center;
+  padding-top: 10px;
+}
+
+.app-shell.sidebar-collapsed .signout-btn {
+  width: 42px;
+  height: 36px;
+  padding: 0;
 }
 
 .main-area {
@@ -1086,13 +1193,33 @@ th {
 }
 
 @media (max-width: 900px) {
-  .app-shell {
+  .app-shell,
+  .app-shell.sidebar-collapsed {
     grid-template-columns: 1fr;
   }
 
   .sidebar {
     height: auto;
     position: static;
+  }
+
+  .app-shell.sidebar-collapsed .sidebar {
+    padding: 10px 12px;
+    align-items: stretch;
+  }
+
+  .app-shell.sidebar-collapsed .sidebar-brand {
+    flex-direction: row;
+    justify-content: space-between;
+  }
+
+  .app-shell.sidebar-collapsed .brand-text {
+    display: block;
+  }
+
+  .app-shell.sidebar-collapsed .nav-list,
+  .app-shell.sidebar-collapsed .sidebar-footer {
+    display: none;
   }
 
   .nav-list {

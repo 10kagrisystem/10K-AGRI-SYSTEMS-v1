@@ -149,19 +149,19 @@ import {
   sanitizePlantSectionsList,
   summarizeSelectedOrders,
   todayIsoDate
-} from "./operations.js?v=20261228b";
+} from "./operations.js?v=20261228c";
 import {
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261228b";
+} from "./snapshot.js?v=20261228c";
 import {
   buildGoogleSheetTabsData,
   createGoogleSpreadsheet,
   getGoogleSpreadsheetMeta,
   listDriveSpreadsheets,
   syncWorkspaceToGoogleSheet
-} from "./sheets.js?v=20261228b";
+} from "./sheets.js?v=20261228c";
 import {
   escapeHtml,
   formatNum,
@@ -182,7 +182,7 @@ import {
   renderScheduleTab,
   renderSummaryTab,
   renderTeamTab
-} from "./views.js?v=20261228b";
+} from "./views.js?v=20261228c";
 import {
   closeModal,
   openAdjustRawModal,
@@ -215,7 +215,7 @@ import {
   openSelectiveResetModal,
   openSkuModal,
   openSkuTemplateModal
-} from "./modals.js?v=20261228b";
+} from "./modals.js?v=20261228c";
 
 const firebaseApp = initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(firebaseApp);
@@ -242,6 +242,29 @@ const TABS = [
   { id: "team", label: "Team & Access", subtitle: "Shared workspace, invites & role permissions" },
   { id: "history", label: "History", subtitle: "Full unlimited workspace actions & sync audit trail" }
 ];
+
+const iconSvg = (paths) =>
+  `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+
+const TAB_ICON_SVGS = {
+  summary: iconSvg('<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>'),
+  daily_log: iconSvg('<rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>'),
+  inventory: iconSvg('<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>'),
+  snapshot: iconSvg('<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>'),
+  orders: iconSvg('<path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><line x1="9" y1="12" x2="15" y2="12"/><line x1="9" y1="16" x2="13" y2="16"/>'),
+  dispatched: iconSvg('<rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/>'),
+  schedule: iconSvg('<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/>'),
+  recovery: iconSvg('<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>'),
+  materials: iconSvg('<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>'),
+  bom: iconSvg('<path d="M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2"/><line x1="8.5" y1="2" x2="15.5" y2="2"/>'),
+  reprocess: iconSvg('<polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>'),
+  customers: iconSvg('<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>'),
+  reports: iconSvg('<line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/>'),
+  sheets: iconSvg('<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/>'),
+  ai_ops: iconSvg('<path d="M12 2l1.8 5.4L19 9l-5.2 1.6L12 16l-1.8-5.4L5 9l5.2-1.6z"/><path d="M19 16l.9 2.6L22 19.5l-2.1.9L19 23l-.9-2.6L16 19.5l2.1-.9z"/>'),
+  team: iconSvg('<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>'),
+  history: iconSvg('<path d="M3 3v5h5"/><path d="M3.05 13A9 9 0 1 0 6 5.3L3 8"/><polyline points="12 7 12 12 16 14"/>')
+};
 
 const state = {
   user: null,
@@ -328,6 +351,7 @@ const state = {
   dailyArchiveDateTo: "",
   dailyArchiveSearch: "",
   sidebarTabPrefs: null,
+  sidebarCollapsed: false,
   googleSheets: {
     accessToken: "",
     busy: false,
@@ -759,6 +783,36 @@ function writeSidebarTabPrefs(uid, prefs) {
   try {
     localStorage.setItem(`10k_sidebar_tabs_${uid}`, JSON.stringify(normalized));
   } catch (_) {}
+}
+
+function readSidebarCollapsed(uid) {
+  if (!uid) return false;
+  try {
+    return localStorage.getItem(`10k_sidebar_collapsed_${uid}`) === "1";
+  } catch (_) {
+    return false;
+  }
+}
+
+function writeSidebarCollapsed(uid, collapsed) {
+  state.sidebarCollapsed = Boolean(collapsed);
+  if (!uid) return;
+  try {
+    localStorage.setItem(`10k_sidebar_collapsed_${uid}`, state.sidebarCollapsed ? "1" : "0");
+  } catch (_) {}
+}
+
+function applySidebarCollapsedUi() {
+  const shell = document.getElementById("app-shell");
+  if (shell) shell.classList.toggle("sidebar-collapsed", Boolean(state.sidebarCollapsed));
+  const toggleBtn = document.getElementById("sidebar-toggle-btn");
+  if (toggleBtn) {
+    const collapsed = Boolean(state.sidebarCollapsed);
+    toggleBtn.textContent = collapsed ? "»" : "«";
+    toggleBtn.title = collapsed ? "Expand sidebar menu" : "Minimize sidebar menu";
+    toggleBtn.setAttribute("aria-label", collapsed ? "Expand sidebar menu" : "Minimize sidebar menu");
+    toggleBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  }
 }
 
 function writeLocalDailyLog(ownerId, record) {
@@ -4528,6 +4582,15 @@ function render() {
       : `${isShared ? "Shared live workspace" : "Personal live workspace"}${state.workspaceSync.lastSyncTime ? ` • ${state.workspaceSync.lastSyncTime}` : ""}`;
   }
 
+  applySidebarCollapsedUi();
+  const sidebarToggleBtn = document.getElementById("sidebar-toggle-btn");
+  if (sidebarToggleBtn) {
+    sidebarToggleBtn.onclick = () => {
+      writeSidebarCollapsed(state.user?.uid, !state.sidebarCollapsed);
+      applySidebarCollapsedUi();
+    };
+  }
+
   const { visibleTabs, hiddenTabs, prefs: tabPrefs } = resolveVisibleOrderedTabs(TABS, state.sidebarTabPrefs);
   const openSidebarCustomizer = () => {
     openCustomizeTabsModal(TABS, state.sidebarTabPrefs, (nextPrefs) => {
@@ -4552,8 +4615,10 @@ function render() {
             class="nav-btn ${state.activeTab === tab.id ? "active" : ""}"
             data-tab="${tab.id}"
             draggable="true"
-            title="Click to open • Drag to reorder"
+            title="${escapeHtml(tab.label)} • Drag to reorder"
+            aria-label="${escapeHtml(tab.label)}"
           >
+            <span class="nav-btn-icon">${TAB_ICON_SVGS[tab.id] || ""}</span>
             <span class="nav-btn-label">${escapeHtml(tab.label)}</span>
             <span class="nav-drag-handle" aria-hidden="true">⋮⋮</span>
           </button>`
@@ -7515,10 +7580,12 @@ onAuthStateChanged(auth, (user) => {
     state.hadSavedWorkspaceChoice = false;
     state.deepLinkApplied = false;
     state.sidebarTabPrefs = null;
+    state.sidebarCollapsed = false;
     render();
     return;
   }
   state.sidebarTabPrefs = readSidebarTabPrefs(user.uid);
+  state.sidebarCollapsed = readSidebarCollapsed(user.uid);
   const { savedWorkspaceId, hasExplicitChoice } = readSavedWorkspaceForUser(user.uid);
   state.hadSavedWorkspaceChoice = hasExplicitChoice;
   const initialWs = savedWorkspaceId || user.uid;
