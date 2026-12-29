@@ -6403,4 +6403,705 @@ export function moveSidebarTabByOffset(order = [], tabId = "", offset = 0) {
   return list;
 }
 
+// =========================================================================
+// RAW MATERIALS BULK ADD / CSV & XLS IMPORT / TEMPLATE HELPERS
+// =========================================================================
+
+export const RAW_IMPORT_TEMPLATE_HEADERS = [
+  "Material Name",
+  "Sector",
+  "Category",
+  "Current Stock (kg)",
+  "Reorder Threshold (kg)",
+  "Usage Share (%)",
+  "Lead Time (days)",
+  "Safety Days",
+  "Supplier Tag",
+  "Last Restocked Date",
+  "Alerts Enabled"
+];
+
+export const RAW_IMPORT_TEMPLATE_SAMPLE_ROWS = [
+  ["Yellow Corn (Sample)", "MACRO", "Grains & Energy", "12000", "3000", "40", "3", "2", "Macro Grain Supply", "2026-12-28", "Yes"],
+  ["L-Lysine HCl (Sample)", "MICRO_FAST", "Premix & Additives", "250", "80", "2", "5", "2", "Micro • Fast Moving", "2026-12-28", "Yes"],
+  ["Swine Grower Basemix (Sample)", "BASEMIX", "Premix & Additives", "500", "150", "10", "2", "1", "Basemix Materials", "2026-12-28", "Yes"]
+];
+
+export function resolveMaterialSectorInput(rawValue, fallback = "MACRO") {
+  const clean = String(rawValue || "").trim();
+  const safeFallback = MATERIAL_SECTOR_OPTIONS.some((s) => s.id === fallback) ? fallback : "MACRO";
+  if (!clean) return safeFallback;
+  const upper = clean.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  if (MATERIAL_SECTOR_OPTIONS.some((s) => s.id === upper)) return upper;
+  const lower = clean.toLowerCase();
+  if (/base\s*mix/.test(lower)) return "BASEMIX";
+  if (/pre\s*mix/.test(lower)) return "PREMIX";
+  if (/non\s*-?\s*mov|trial|micro.*non/.test(lower)) return "MICRO_NON_MOVING";
+  if (/slow/.test(lower)) return "MICRO_SLOW";
+  if (/fast/.test(lower)) return "MICRO_FAST";
+  if (/micro/.test(lower)) return "MICRO_FAST";
+  if (/macro|raw|grain|liquid|oil/.test(lower)) return "MACRO";
+  return safeFallback;
+}
+
+export function resolveRawCategoryInput(rawValue, sectorId = "MACRO", fallbackCategory = "") {
+  const clean = String(rawValue || "").trim();
+  if (clean) {
+    const exact = RAW_CATEGORIES.find((c) => c.toLowerCase() === clean.toLowerCase());
+    if (exact) return exact;
+    const lower = clean.toLowerCase();
+    if (/liquid|oil|molasses|fat/.test(lower)) return "Liquids & Oils";
+    if (/premix|basemix|additive|vitamin|amino|enzyme|toxin|micro/.test(lower)) return "Premix & Additives";
+    if (/mineral|salt|lime|calcium|phosphate|dcp|mdcp/.test(lower)) return "Minerals & Salt";
+    if (/protein|soy|sbm|fish|meat|meal|copra|ddgs/.test(lower)) return "Protein Meals";
+    if (/grain|corn|wheat|rice|bran|pollard|energy/.test(lower)) return "Grains & Energy";
+  }
+  if (fallbackCategory && RAW_CATEGORIES.includes(fallbackCategory)) return fallbackCategory;
+  if (sectorId === "PREMIX" || sectorId === "BASEMIX" || String(sectorId).startsWith("MICRO_")) {
+    return "Premix & Additives";
+  }
+  return RAW_CATEGORIES[0];
+}
+
+export function findMatchingExistingRawMaterial(existingMaterials = [], name = "") {
+  const nameLower = String(name || "").trim().toLowerCase();
+  if (!nameLower) return null;
+  return (
+    (Array.isArray(existingMaterials) ? existingMaterials : []).find(
+      (m) => String(m?.name || "").trim().toLowerCase() === nameLower
+    ) || null
+  );
+}
+
+function parseBoolCell(rawVal, fallback = true) {
+  const lower = String(rawVal ?? "").trim().toLowerCase();
+  if (!lower) return fallback;
+  if (["false", "no", "0", "off", "n", "disabled"].includes(lower)) return false;
+  if (["true", "yes", "1", "on", "y", "enabled"].includes(lower)) return true;
+  return fallback;
+}
+
+export function parseBulkRawMaterialCsv(rawText, options = {}) {
+  const {
+    defaultSector = "MACRO",
+    defaultCategory = "",
+    defaultReorderThresholdKg = 100,
+    defaultUsageSharePct = 5,
+    defaultLeadTimeDays = 3,
+    defaultSafetyDays = 2,
+    existingMaterials = []
+  } = options;
+
+  const fallbackSector = resolveMaterialSectorInput(defaultSector, "MACRO");
+  const fallbackDate = todayIsoDate();
+  const table = parseCsvTable(rawText);
+  if (!table.length) {
+    return { rows: [], errors: [], duplicateCount: 0 };
+  }
+
+  const firstNormalized = table[0].map(normalizeCsvHeader);
+  const headerIndex = {
+    name: firstNormalized.findIndex((h) => h === "material name" || h === "material" || h === "name" || h === "item" || h === "ingredient" || h.includes("material name")),
+    sector: firstNormalized.findIndex((h) => h === "sector" || h.includes("sector") || h.includes("group") || h === "movement"),
+    category: firstNormalized.findIndex((h) => h === "category" || h === "cat" || h === "type"),
+    currentStockKg: firstNormalized.findIndex((h) => h.includes("current stock") || h.includes("on hand") || h === "stock" || h === "qty" || h.includes("stock kg")),
+    reorderThresholdKg: firstNormalized.findIndex((h) => h.includes("reorder") || h.includes("threshold") || h.includes("min stock") || h === "min"),
+    usageSharePct: firstNormalized.findIndex((h) => h.includes("usage share") || h.includes("share") || h.includes("usage pct")),
+    leadTimeDays: firstNormalized.findIndex((h) => h.includes("lead time") || h === "lead" || h.includes("lead days")),
+    safetyDays: firstNormalized.findIndex((h) => h.includes("safety day") || h === "safety"),
+    supplierName: firstNormalized.findIndex((h) => h.includes("supplier") || h.includes("tag") || h === "notes"),
+    lastRestockedDate: firstNormalized.findIndex((h) => h.includes("restock") || h.includes("updated") || h === "date"),
+    alertsEnabled: firstNormalized.findIndex((h) => h.includes("alert"))
+  };
+
+  const hasHeader =
+    headerIndex.name >= 0 &&
+    (headerIndex.sector >= 0 ||
+      headerIndex.category >= 0 ||
+      headerIndex.currentStockKg >= 0 ||
+      headerIndex.reorderThresholdKg >= 0 ||
+      headerIndex.supplierName >= 0);
+
+  const startIdx = hasHeader ? 1 : 0;
+  const rows = [];
+  const errors = [];
+  const seenKeys = new Set();
+  let duplicateCount = 0;
+
+  for (let i = startIdx; i < table.length; i += 1) {
+    const cells = table[i];
+    if (!cells || !cells.some((c) => String(c ?? "").trim().length > 0)) continue;
+    const lineNumber = i + 1;
+
+    let rawName = "";
+    let rawSector = "";
+    let rawCategory = "";
+    let rawStock = null;
+    let rawReorder = null;
+    let rawUsage = null;
+    let rawLead = null;
+    let rawSafety = null;
+    let rawSupplier = "";
+    let rawDate = "";
+    let rawAlerts = "";
+
+    if (hasHeader) {
+      rawName = cells[headerIndex.name];
+      if (headerIndex.sector >= 0) rawSector = cells[headerIndex.sector];
+      if (headerIndex.category >= 0) rawCategory = cells[headerIndex.category];
+      if (headerIndex.currentStockKg >= 0) rawStock = parseFiniteNumCell(cells[headerIndex.currentStockKg]);
+      if (headerIndex.reorderThresholdKg >= 0) rawReorder = parseFiniteNumCell(cells[headerIndex.reorderThresholdKg]);
+      if (headerIndex.usageSharePct >= 0) rawUsage = parseFiniteNumCell(cells[headerIndex.usageSharePct]);
+      if (headerIndex.leadTimeDays >= 0) rawLead = parseFiniteNumCell(cells[headerIndex.leadTimeDays]);
+      if (headerIndex.safetyDays >= 0) rawSafety = parseFiniteNumCell(cells[headerIndex.safetyDays]);
+      if (headerIndex.supplierName >= 0) rawSupplier = cells[headerIndex.supplierName];
+      if (headerIndex.lastRestockedDate >= 0) rawDate = String(cells[headerIndex.lastRestockedDate] || "").trim();
+      if (headerIndex.alertsEnabled >= 0) rawAlerts = cells[headerIndex.alertsEnabled];
+    } else {
+      rawName = cells[0];
+      rawSector = cells[1] || "";
+      rawCategory = cells[2] || "";
+      rawStock = parseFiniteNumCell(cells[3]);
+      rawReorder = parseFiniteNumCell(cells[4]);
+      rawUsage = parseFiniteNumCell(cells[5]);
+      rawLead = parseFiniteNumCell(cells[6]);
+      rawSafety = parseFiniteNumCell(cells[7]);
+      rawSupplier = cells[8] || "";
+      rawDate = String(cells[9] || "").trim();
+      rawAlerts = cells[10] || "";
+    }
+
+    const name = String(rawName || "").trim().slice(0, 120);
+    if (!name) {
+      errors.push(`Line ${lineNumber}: Missing Material Name.`);
+      continue;
+    }
+
+    const sectorId = rawSector ? resolveMaterialSectorInput(rawSector, fallbackSector) : fallbackSector;
+    const category = resolveRawCategoryInput(rawCategory, sectorId, defaultCategory);
+    const currentStockKg = rawStock !== null ? rawStock : 0;
+    if (!Number.isFinite(currentStockKg) || currentStockKg < 0 || currentStockKg > 50000000) {
+      errors.push(`Line ${lineNumber} (${name}): Current Stock must be between 0 and 50,000,000 kg.`);
+      continue;
+    }
+
+    const reorderThresholdKg =
+      rawReorder !== null
+        ? rawReorder
+        : sectorId === "PREMIX"
+        ? 50
+        : sectorId === "BASEMIX"
+        ? 150
+        : Math.max(0, Number(defaultReorderThresholdKg || 100));
+    if (!Number.isFinite(reorderThresholdKg) || reorderThresholdKg < 0 || reorderThresholdKg > 50000000) {
+      errors.push(`Line ${lineNumber} (${name}): Reorder Threshold must be 0 or greater.`);
+      continue;
+    }
+
+    const usageSharePct =
+      rawUsage !== null
+        ? rawUsage
+        : sectorId === "PREMIX"
+        ? 1
+        : sectorId === "BASEMIX"
+        ? 10
+        : Number(defaultUsageSharePct || 5);
+    const safeUsage = Math.min(100, Math.max(0.1, Number.isFinite(usageSharePct) ? usageSharePct : 5));
+    const leadTimeDays = Math.min(60, Math.max(1, Math.round(rawLead !== null ? rawLead : Number(defaultLeadTimeDays || 3))));
+    const safetyDays = Math.min(30, Math.max(0, Math.round(rawSafety !== null ? rawSafety : Number(defaultSafetyDays || 2))));
+    const supplierName = formatSupplierTagForSector(sectorId, rawSupplier);
+    const lastRestockedDate = isValidIsoDateStr(rawDate) ? rawDate : fallbackDate;
+    const alertsEnabled = parseBoolCell(rawAlerts, true);
+
+    const dedupeKey = name.toLowerCase();
+    if (seenKeys.has(dedupeKey)) {
+      duplicateCount += 1;
+      errors.push(`Line ${lineNumber} (${name}): Duplicate material inside file skipped.`);
+      continue;
+    }
+    seenKeys.add(dedupeKey);
+
+    const existingMatch = findMatchingExistingRawMaterial(existingMaterials, name);
+    if (existingMatch) duplicateCount += 1;
+
+    rows.push({
+      lineNumber,
+      name,
+      sectorId,
+      category,
+      currentStockKg: Number(currentStockKg.toFixed(2)),
+      reorderThresholdKg: Number(reorderThresholdKg.toFixed(2)),
+      usageSharePct: Number(safeUsage.toFixed(2)),
+      leadTimeDays,
+      safetyDays,
+      supplierName,
+      lastRestockedDate,
+      alertsEnabled,
+      existingMatch
+    });
+  }
+
+  return { rows, errors, duplicateCount };
+}
+
+export function buildRawMaterialImportCsvTemplate() {
+  return buildCsvReport(RAW_IMPORT_TEMPLATE_HEADERS, RAW_IMPORT_TEMPLATE_SAMPLE_ROWS);
+}
+
+export function buildRawMaterialImportTemplateHeadersTsv() {
+  return RAW_IMPORT_TEMPLATE_HEADERS.join("\t");
+}
+
+export function buildRawMaterialImportTemplateTsv() {
+  return [RAW_IMPORT_TEMPLATE_HEADERS, ...RAW_IMPORT_TEMPLATE_SAMPLE_ROWS]
+    .map((row) => row.map((cell) => String(cell ?? "").replace(/[\t\r\n]+/g, " ")).join("\t"))
+    .join("\n");
+}
+
+export function buildRawMaterialImportTemplateXls() {
+  const thHtml = RAW_IMPORT_TEMPLATE_HEADERS.map(
+    (h) => `<th style="background:#0f5132;color:#ffffff;font-weight:bold;">${escapeMarkupCell(h)}</th>`
+  ).join("");
+  const bodyHtml = RAW_IMPORT_TEMPLATE_SAMPLE_ROWS.map(
+    (row) =>
+      `<tr>${row
+        .map((cell, idx) =>
+          idx <= 2 || idx >= 8
+            ? `<td style="mso-number-format:'\\@';">${escapeMarkupCell(cell)}</td>`
+            : `<td>${escapeMarkupCell(cell)}</td>`
+        )
+        .join("")}</tr>`
+  ).join("");
+  return `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="utf-8"/></head><body><h2>10K AGRI FEEDS • RAW MATERIALS IMPORT TEMPLATE</h2><p>Valid Sectors: MACRO, MICRO_FAST, MICRO_SLOW, MICRO_NON_MOVING, PREMIX, BASEMIX. Valid Categories: Grains &amp; Energy, Protein Meals, Minerals &amp; Salt, Premix &amp; Additives, Liquids &amp; Oils.</p><table border="1" cellspacing="0" cellpadding="6"><thead><tr>${thHtml}</tr></thead><tbody>${bodyHtml}</tbody></table></body></html>`;
+}
+
+export function buildRawMaterialsInventoryTsv(materials = []) {
+  const rows = (Array.isArray(materials) ? materials : []).map((m) => {
+    const sector = inferMaterialSector(m);
+    return [
+      m.name || "",
+      sector.id,
+      m.category || RAW_CATEGORIES[0],
+      Number(m.currentStockKg || 0).toFixed(2).replace(/\.00$/, ""),
+      Number(m.reorderThresholdKg || 0).toFixed(2).replace(/\.00$/, ""),
+      Number(m.usageSharePct || 10).toFixed(1).replace(/\.0$/, ""),
+      Number(m.leadTimeDays || 3),
+      Number(m.safetyDays || 2),
+      m.supplierName || "",
+      m.lastRestockedDate || todayIsoDate(),
+      m.alertsEnabled !== false ? "Yes" : "No"
+    ];
+  });
+  return [RAW_IMPORT_TEMPLATE_HEADERS, ...rows]
+    .map((row) => row.map((cell) => String(cell ?? "").replace(/[\t\r\n]+/g, " ")).join("\t"))
+    .join("\n");
+}
+
+export function buildRawMaterialsXlsHtml(forecasts = [], exportDate = "") {
+  const headers = [
+    "Material Name",
+    "Sector",
+    "Movement",
+    "Category",
+    "Current Stock (kg)",
+    "Reorder Threshold (kg)",
+    "Usage/Day (kg)",
+    "Runway",
+    "Recommended Restock (kg)",
+    "Supplier Tag",
+    "Last Restocked Date",
+    "Status"
+  ];
+  const thHtml = headers
+    .map((h) => `<th style="background:#0f5132;color:#ffffff;font-weight:bold;">${escapeMarkupCell(h)}</th>`)
+    .join("");
+  const rowsHtml = (Array.isArray(forecasts) ? forecasts : [])
+    .map((f) => {
+      const m = f.material || {};
+      const cells = [
+        { v: m.name || "", text: true },
+        { v: f.sector?.label || inferMaterialSector(m).label, text: true },
+        { v: f.movementTag || inferMovementTag(m), text: true },
+        { v: m.category || "", text: true },
+        { v: Number(m.currentStockKg || 0).toFixed(2) },
+        { v: Number(m.reorderThresholdKg || 0).toFixed(2) },
+        { v: Number(f.simulatedAvgDailyKg || 0).toFixed(1) },
+        { v: f.projectedRunOutLabel || "", text: true },
+        { v: Number(f.recommendedRestockKg || 0).toFixed(0) },
+        { v: m.supplierName || "", text: true },
+        { v: m.lastRestockedDate || "", text: true },
+        { v: f.status || "Healthy", text: true }
+      ];
+      return `<tr>${cells
+        .map((c) =>
+          c.text
+            ? `<td style="mso-number-format:'\\@';">${escapeMarkupCell(c.v)}</td>`
+            : `<td>${escapeMarkupCell(c.v)}</td>`
+        )
+        .join("")}</tr>`;
+    })
+    .join("");
+  return `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="utf-8"/></head><body><h2>10K AGRI FEEDS • RAW MATERIALS STOCK &amp; FORECAST${exportDate ? ` (${escapeMarkupCell(exportDate)})` : ""}</h2><p>Items: ${(Array.isArray(forecasts) ? forecasts : []).length}</p><table border="1" cellspacing="0" cellpadding="6"><thead><tr>${thHtml}</tr></thead><tbody>${rowsHtml}</tbody></table></body></html>`;
+}
+
+// =========================================================================
+// FEED BOM BULK ADD / CSV & XLS IMPORT / TEMPLATE HELPERS
+// =========================================================================
+
+export const BOM_IMPORT_TEMPLATE_HEADERS = [
+  "BOM Stage",
+  "Formula Name",
+  "Plant Section",
+  "Batch Base (kg)",
+  "Yield Loss (%)",
+  "Ingredient Name",
+  "Ingredient Category",
+  "Inclusion (%)",
+  "Line Notes",
+  "Formula Notes"
+];
+
+export const BOM_IMPORT_TEMPLATE_SAMPLE_ROWS = [
+  ["PREMIX", "Swine Vitamin Premix (Sample)", "SAN ROQUE", "100", "0.5", "L-Lysine HCl (Sample)", "Premix & Additives", "60", "Micro • Fast Moving", "Sample starter premix"],
+  ["PREMIX", "Swine Vitamin Premix (Sample)", "SAN ROQUE", "100", "0.5", "DL-Methionine (Sample)", "Premix & Additives", "40", "Micro • Fast Moving", "Sample starter premix"],
+  ["FINISHED_GOODS", "10K Hog Grower Mash (Sample)", "SAN ROQUE", "1000", "1.5", "Yellow Corn (Sample)", "Grains & Energy", "65", "Macro Grain Supply", "Sample mash formula"],
+  ["FINISHED_GOODS", "10K Hog Grower Mash (Sample)", "SAN ROQUE", "1000", "1.5", "Soybean Meal (Sample)", "Protein Meals", "35", "Macro Grain Supply", "Sample mash formula"]
+];
+
+export function resolveBomTypeInput(rawValue, fallback = "FINISHED_GOODS") {
+  const safeFallback =
+    fallback === "PREMIX" || fallback === "BASEMIX" || fallback === "FINISHED_GOODS"
+      ? fallback
+      : "FINISHED_GOODS";
+  const lower = String(rawValue || "").trim().toLowerCase();
+  if (!lower) return safeFallback;
+  if (/pre\s*mix/.test(lower)) return "PREMIX";
+  if (/base\s*mix/.test(lower)) return "BASEMIX";
+  if (/finish|fg|feed/.test(lower)) return "FINISHED_GOODS";
+  return safeFallback;
+}
+
+export function findMatchingExistingBom(existingBoms = [], productName = "", bomType = "FINISHED_GOODS", section = "") {
+  const nameLower = String(productName || "").trim().toLowerCase();
+  if (!nameLower) return null;
+  const targetType = resolveBomTypeInput(bomType, "FINISHED_GOODS");
+  const secUpper = String(section || "").trim().toUpperCase();
+  const list = Array.isArray(existingBoms) ? existingBoms : [];
+  if (secUpper) {
+    const exactAll = list.find(
+      (b) =>
+        String(b?.productName || "").trim().toLowerCase() === nameLower &&
+        inferBomType(b) === targetType &&
+        String(b?.section || "").trim().toUpperCase() === secUpper
+    );
+    if (exactAll) return exactAll;
+  }
+  return (
+    list.find(
+      (b) =>
+        String(b?.productName || "").trim().toLowerCase() === nameLower &&
+        inferBomType(b) === targetType
+    ) ||
+    list.find((b) => String(b?.productName || "").trim().toLowerCase() === nameLower) ||
+    null
+  );
+}
+
+export function parseBulkBomCsv(rawText, options = {}) {
+  const {
+    plantSections = PLANT_SECTIONS,
+    defaultSection = PLANT_SECTIONS[0],
+    defaultBomType = "FINISHED_GOODS",
+    defaultBatchBaseKg = 1000,
+    defaultYieldLossPct = 1.5,
+    existingBoms = [],
+    existingMaterials = []
+  } = options;
+
+  const validPlants = sanitizePlantSectionsList(plantSections, { fallbackToDefaults: true });
+  const fallbackSection = sanitizeSectionField(defaultSection, validPlants[0] || PLANT_SECTIONS[0]);
+  const fallbackBomType = resolveBomTypeInput(defaultBomType, "FINISHED_GOODS");
+  const fallbackBatchKg = Math.min(100000, Math.max(1, Number(defaultBatchBaseKg || 1000) || 1000));
+  const fallbackLossPct = Math.min(50, Math.max(0, Number(defaultYieldLossPct ?? 1.5)));
+
+  const matByLower = new Map(
+    (Array.isArray(existingMaterials) ? existingMaterials : []).map((m) => [
+      String(m?.name || "").trim().toLowerCase(),
+      m
+    ])
+  );
+
+  const table = parseCsvTable(rawText);
+  if (!table.length) {
+    return { boms: [], lineRows: [], errors: [], duplicateCount: 0 };
+  }
+
+  const firstNormalized = table[0].map(normalizeCsvHeader);
+  const headerIndex = {
+    bomType: firstNormalized.findIndex((h) => h.includes("bom stage") || h === "stage" || h.includes("bom type") || h === "type"),
+    productName: firstNormalized.findIndex((h) => h.includes("formula name") || h === "formula" || h === "product" || h === "product name" || h === "bom name"),
+    section: firstNormalized.findIndex((h) => h === "section" || h.includes("plant") || h.includes("branch")),
+    batchBaseKg: firstNormalized.findIndex((h) => h.includes("batch base") || h.includes("batch kg") || h.includes("base kg")),
+    yieldLossPct: firstNormalized.findIndex((h) => h.includes("yield") || h.includes("loss")),
+    materialName: firstNormalized.findIndex((h) => h.includes("ingredient name") || h === "ingredient" || h.includes("material name") || h === "material"),
+    category: firstNormalized.findIndex((h) => h.includes("ingredient cat") || h === "category" || h === "cat"),
+    inclusionPct: firstNormalized.findIndex((h) => h.includes("inclusion") || h === "pct" || h === "percent" || h.includes("percentage")),
+    lineNotes: firstNormalized.findIndex((h) => h.includes("line note") || h.includes("supplier") || h === "tag"),
+    notes: firstNormalized.findIndex((h) => h.includes("formula note") || h === "notes" || h === "remarks")
+  };
+
+  const hasHeader =
+    headerIndex.productName >= 0 &&
+    (headerIndex.materialName >= 0 || headerIndex.inclusionPct >= 0 || headerIndex.bomType >= 0);
+
+  const startIdx = hasHeader ? 1 : 0;
+  const lineRows = [];
+  const errors = [];
+  const grouped = new Map();
+  let duplicateCount = 0;
+
+  for (let i = startIdx; i < table.length; i += 1) {
+    const cells = table[i];
+    if (!cells || !cells.some((c) => String(c ?? "").trim().length > 0)) continue;
+    const lineNumber = i + 1;
+
+    let rawStage = "";
+    let rawProduct = "";
+    let rawSection = "";
+    let rawBatchKg = null;
+    let rawLoss = null;
+    let rawMatName = "";
+    let rawCategory = "";
+    let rawPct = null;
+    let rawLineNotes = "";
+    let rawFormulaNotes = "";
+
+    if (hasHeader) {
+      if (headerIndex.bomType >= 0) rawStage = cells[headerIndex.bomType];
+      rawProduct = cells[headerIndex.productName];
+      if (headerIndex.section >= 0) rawSection = cells[headerIndex.section];
+      if (headerIndex.batchBaseKg >= 0) rawBatchKg = parseFiniteNumCell(cells[headerIndex.batchBaseKg]);
+      if (headerIndex.yieldLossPct >= 0) rawLoss = parseFiniteNumCell(cells[headerIndex.yieldLossPct]);
+      if (headerIndex.materialName >= 0) rawMatName = cells[headerIndex.materialName];
+      if (headerIndex.category >= 0) rawCategory = cells[headerIndex.category];
+      if (headerIndex.inclusionPct >= 0) rawPct = parseFiniteNumCell(cells[headerIndex.inclusionPct]);
+      if (headerIndex.lineNotes >= 0) rawLineNotes = cells[headerIndex.lineNotes];
+      if (headerIndex.notes >= 0) rawFormulaNotes = cells[headerIndex.notes];
+    } else {
+      rawStage = cells[0] || "";
+      rawProduct = cells[1] || "";
+      rawSection = cells[2] || "";
+      rawBatchKg = parseFiniteNumCell(cells[3]);
+      rawLoss = parseFiniteNumCell(cells[4]);
+      rawMatName = cells[5] || "";
+      rawCategory = cells[6] || "";
+      rawPct = parseFiniteNumCell(cells[7]);
+      rawLineNotes = cells[8] || "";
+      rawFormulaNotes = cells[9] || "";
+    }
+
+    const productName = String(rawProduct || "").trim().slice(0, 120);
+    if (!productName) {
+      errors.push(`Line ${lineNumber}: Missing Formula Name.`);
+      continue;
+    }
+    const materialName = String(rawMatName || "").trim().slice(0, 120);
+    if (!materialName) {
+      errors.push(`Line ${lineNumber} (${productName}): Missing Ingredient Name.`);
+      continue;
+    }
+    if (rawPct === null || !Number.isFinite(rawPct) || rawPct < 0 || rawPct > 100) {
+      errors.push(`Line ${lineNumber} (${productName} • ${materialName}): Inclusion % must be between 0 and 100.`);
+      continue;
+    }
+
+    const bomType = rawStage ? resolveBomTypeInput(rawStage, fallbackBomType) : fallbackBomType;
+    const section = rawSection
+      ? resolvePlantSectionInput(rawSection, fallbackSection, validPlants, {
+          allowCustom: hasHeader && headerIndex.section >= 0
+        })
+      : fallbackSection;
+    const batchBaseKg = Math.min(100000, Math.max(1, rawBatchKg !== null ? rawBatchKg : fallbackBatchKg));
+    const yieldLossPct = Math.min(50, Math.max(0, rawLoss !== null ? rawLoss : fallbackLossPct));
+
+    const matchedMat = matByLower.get(materialName.toLowerCase()) || null;
+    const category = resolveRawCategoryInput(rawCategory, matchedMat ? inferMaterialSector(matchedMat).id : "MACRO", matchedMat?.category || "");
+    const lineNotes = String(rawLineNotes || "").trim().slice(0, 120);
+    const formulaNotes = String(rawFormulaNotes || "").trim().slice(0, 240);
+
+    const groupKey = `${bomType}__${productName.toLowerCase()}__${section.toUpperCase()}`;
+    if (!grouped.has(groupKey)) {
+      const existingMatch = findMatchingExistingBom(existingBoms, productName, bomType, section);
+      if (existingMatch) duplicateCount += 1;
+      grouped.set(groupKey, {
+        key: groupKey,
+        bomType,
+        productName,
+        section,
+        batchBaseKg: Number(batchBaseKg.toFixed(2)),
+        yieldLossPct: Number(yieldLossPct.toFixed(2)),
+        notes: formulaNotes,
+        lines: [],
+        missingMaterials: [],
+        existingMatch
+      });
+    }
+    const group = grouped.get(groupKey);
+    if (!group.notes && formulaNotes) group.notes = formulaNotes;
+    if (group.lines.some((l) => l.materialName.toLowerCase() === materialName.toLowerCase())) {
+      errors.push(`Line ${lineNumber} (${productName}): Duplicate ingredient "${materialName}" merged skipped.`);
+      continue;
+    }
+    const lineObj = {
+      materialId: matchedMat?.id || "",
+      materialName,
+      category,
+      inclusionPct: Number(rawPct.toFixed(4)),
+      notes: lineNotes || matchedMat?.supplierName || ""
+    };
+    group.lines.push(lineObj);
+    if (!matchedMat && !group.missingMaterials.some((m) => m.name.toLowerCase() === materialName.toLowerCase())) {
+      group.missingMaterials.push({
+        name: materialName,
+        category,
+        currentStockKg: 0,
+        reorderThresholdKg: 100,
+        usageSharePct: Math.min(100, Math.max(0.1, Number(rawPct || 5))),
+        leadTimeDays: 3,
+        safetyDays: 2,
+        supplierName: lineNotes || "Added via BOM Import",
+        alertsEnabled: true
+      });
+    }
+    lineRows.push({
+      lineNumber,
+      bomType,
+      productName,
+      section,
+      batchBaseKg: group.batchBaseKg,
+      yieldLossPct: group.yieldLossPct,
+      materialName,
+      category,
+      inclusionPct: lineObj.inclusionPct,
+      lineNotes: lineObj.notes,
+      formulaNotes
+    });
+  }
+
+  const boms = [...grouped.values()].map((g) => ({
+    ...g,
+    totalPct: Number(g.lines.reduce((s, l) => s + Number(l.inclusionPct || 0), 0).toFixed(4))
+  }));
+
+  return { boms, lineRows, errors, duplicateCount };
+}
+
+export function buildBomImportCsvTemplate() {
+  return buildCsvReport(BOM_IMPORT_TEMPLATE_HEADERS, BOM_IMPORT_TEMPLATE_SAMPLE_ROWS);
+}
+
+export function buildBomImportTemplateHeadersTsv() {
+  return BOM_IMPORT_TEMPLATE_HEADERS.join("\t");
+}
+
+export function buildBomImportTemplateTsv() {
+  return [BOM_IMPORT_TEMPLATE_HEADERS, ...BOM_IMPORT_TEMPLATE_SAMPLE_ROWS]
+    .map((row) => row.map((cell) => String(cell ?? "").replace(/[\t\r\n]+/g, " ")).join("\t"))
+    .join("\n");
+}
+
+export function buildBomImportTemplateXls() {
+  const thHtml = BOM_IMPORT_TEMPLATE_HEADERS.map(
+    (h) => `<th style="background:#0f5132;color:#ffffff;font-weight:bold;">${escapeMarkupCell(h)}</th>`
+  ).join("");
+  const bodyHtml = BOM_IMPORT_TEMPLATE_SAMPLE_ROWS.map(
+    (row) =>
+      `<tr>${row
+        .map((cell, idx) =>
+          idx === 3 || idx === 4 || idx === 7
+            ? `<td>${escapeMarkupCell(cell)}</td>`
+            : `<td style="mso-number-format:'\\@';">${escapeMarkupCell(cell)}</td>`
+        )
+        .join("")}</tr>`
+  ).join("");
+  return `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="utf-8"/></head><body><h2>10K AGRI FEEDS • FEED BOM IMPORT TEMPLATE</h2><p>Valid Stages: PREMIX, BASEMIX, FINISHED_GOODS. Repeat the same Formula Name on multiple rows to add all ingredients for one BOM.</p><table border="1" cellspacing="0" cellpadding="6"><thead><tr>${thHtml}</tr></thead><tbody>${bodyHtml}</tbody></table></body></html>`;
+}
+
+export function buildBomExportTsv(boms = []) {
+  const rows = [];
+  for (const bom of Array.isArray(boms) ? boms : []) {
+    const bomType = inferBomType(bom);
+    const cleanNote = stripBomTypeTag(bom.notes);
+    for (const l of bom.lines || []) {
+      rows.push([
+        bomType,
+        bom.productName || "",
+        bom.section || PLANT_SECTIONS[0],
+        Number(bom.batchBaseKg || 1000).toFixed(2).replace(/\.00$/, ""),
+        Number(bom.yieldLossPct ?? 1.5).toFixed(2).replace(/\.00$/, ""),
+        l.materialName || "",
+        l.category || RAW_CATEGORIES[0],
+        Number(l.inclusionPct || 0).toFixed(4).replace(/\.?0+$/, "") || "0",
+        l.notes || "",
+        cleanNote
+      ]);
+    }
+  }
+  return [BOM_IMPORT_TEMPLATE_HEADERS, ...rows]
+    .map((row) => row.map((cell) => String(cell ?? "").replace(/[\t\r\n]+/g, " ")).join("\t"))
+    .join("\n");
+}
+
+export function buildBomExportXlsHtml(boms = [], scaleOverrideKg = null, exportDate = "") {
+  const headers = [
+    "BOM Stage",
+    "Formula Name",
+    "Plant Section",
+    "Batch Base (kg)",
+    "Yield Loss (%)",
+    "Ingredient Type",
+    "Ingredient Name",
+    "Ingredient Category",
+    "Inclusion (%)",
+    "Required (kg)",
+    "Line Notes"
+  ];
+  const thHtml = headers
+    .map((h) => `<th style="background:#0f5132;color:#ffffff;font-weight:bold;">${escapeMarkupCell(h)}</th>`)
+    .join("");
+  const rowHtmls = [];
+  for (const bom of Array.isArray(boms) ? boms : []) {
+    const bomMeta = getBomTypeMeta(bom);
+    const baseKg = Number(scaleOverrideKg || bom.batchBaseKg || 1000);
+    for (const l of bom.lines || []) {
+      const pct = Number(l.inclusionPct || 0);
+      const reqKg = (baseKg * pct) / 100;
+      const kind = classifyIngredientKind({ name: l.materialName, category: l.category, supplierName: l.notes });
+      const cells = [
+        { v: bomMeta.shortLabel, text: true },
+        { v: bom.productName || "", text: true },
+        { v: bom.section || "", text: true },
+        { v: baseKg.toFixed(2) },
+        { v: Number(bom.yieldLossPct ?? 1.5).toFixed(2) },
+        { v: kind, text: true },
+        { v: l.materialName || "", text: true },
+        { v: l.category || "", text: true },
+        { v: pct.toFixed(4) },
+        { v: reqKg.toFixed(2) },
+        { v: l.notes || "", text: true }
+      ];
+      rowHtmls.push(
+        `<tr>${cells
+          .map((c) =>
+            c.text
+              ? `<td style="mso-number-format:'\\@';">${escapeMarkupCell(c.v)}</td>`
+              : `<td>${escapeMarkupCell(c.v)}</td>`
+          )
+          .join("")}</tr>`
+      );
+    }
+  }
+  return `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="utf-8"/></head><body><h2>10K AGRI FEEDS • FEED BILL OF MATERIALS${exportDate ? ` (${escapeMarkupCell(exportDate)})` : ""}</h2><p>Formulas: ${(Array.isArray(boms) ? boms : []).length} | Lines: ${rowHtmls.length}</p><table border="1" cellspacing="0" cellpadding="6"><thead><tr>${thHtml}</tr></thead><tbody>${rowHtmls.join("")}</tbody></table></body></html>`;
+}
+
 

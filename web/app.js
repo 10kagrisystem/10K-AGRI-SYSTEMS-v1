@@ -48,6 +48,7 @@ import {
   buildBatchDeleteMaterialPlan,
   buildBatchUpdatePayload,
   buildBomCreatePayload,
+  buildBomExportXlsHtml,
   buildBomProductionCsvRows,
   buildBomProductionSummary,
   buildBomProductionSummaryText,
@@ -83,6 +84,7 @@ import {
   buildPlantSnapshotPayload,
   buildRawMaterialCreatePayload,
   buildRawMaterialUpdatePayload,
+  buildRawMaterialsXlsHtml,
   buildReprocessCreatePayload,
   buildReprocessUpdatePayload,
   buildResetViewStateDefaults,
@@ -149,19 +151,19 @@ import {
   sanitizePlantSectionsList,
   summarizeSelectedOrders,
   todayIsoDate
-} from "./operations.js?v=20261228c";
+} from "./operations.js?v=20261228d";
 import {
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261228c";
+} from "./snapshot.js?v=20261228d";
 import {
   buildGoogleSheetTabsData,
   createGoogleSpreadsheet,
   getGoogleSpreadsheetMeta,
   listDriveSpreadsheets,
   syncWorkspaceToGoogleSheet
-} from "./sheets.js?v=20261228c";
+} from "./sheets.js?v=20261228d";
 import {
   escapeHtml,
   formatNum,
@@ -182,7 +184,7 @@ import {
   renderScheduleTab,
   renderSummaryTab,
   renderTeamTab
-} from "./views.js?v=20261228c";
+} from "./views.js?v=20261228d";
 import {
   closeModal,
   openAdjustRawModal,
@@ -190,6 +192,7 @@ import {
   openBatchModal,
   openBomModal,
   openBomProductionReportModal,
+  openBomTemplateModal,
   openBulkBatchModal,
   openCompleteScheduleModal,
   openConfirmModal,
@@ -198,24 +201,29 @@ import {
   openDispatchModal,
   openEmailShareModal,
   openFlagReprocessModal,
+  openImportBomModal,
+  openImportRawMaterialsModal,
   openImportSkuCsvModal,
   openInviteMemberModal,
   openManagePlantsModal,
   openMessengerShareModal,
+  openMultiBomModal,
   openMultiOrderDispatchModal,
   openMultiOrderScheduleModal,
+  openMultiRawMaterialsModal,
   openMultiSkuModal,
   openOrderModal,
   openProduceBomBatchModal,
   openQuickSectorModal,
   openRawMaterialModal,
+  openRawMaterialTemplateModal,
   openReprocessModal,
   openRestoreJsonModal,
   openScheduleModal,
   openSelectiveResetModal,
   openSkuModal,
   openSkuTemplateModal
-} from "./modals.js?v=20261228c";
+} from "./modals.js?v=20261228d";
 
 const firebaseApp = initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(firebaseApp);
@@ -3173,6 +3181,169 @@ const modalActions = {
     }
   },
 
+  async saveBulkRawMaterials(rows = [], { duplicateMode = "skip", sourceLabel = "Bulk Added Raw Materials" } = {}) {
+    const ownerId = state.activeWorkspaceOwnerId;
+    if (!ownerId) {
+      showToast("No active workspace selected.");
+      return;
+    }
+    try {
+      const ops = [];
+      let createdCount = 0;
+      let updatedCount = 0;
+      for (const row of rows) {
+        if (!row || !String(row.name || "").trim()) continue;
+        if (row.existingMatch?.id) {
+          if (duplicateMode !== "update") continue;
+          ops.push({
+            type: "update",
+            ref: doc(db, "users", ownerId, "raw_materials", row.existingMatch.id),
+            data: buildRawMaterialUpdatePayload(row, serverTimestamp())
+          });
+          updatedCount += 1;
+        } else {
+          ops.push({
+            type: "set",
+            ref: doc(db, "users", ownerId, "raw_materials", makeDocId("raw")),
+            data: buildRawMaterialCreatePayload(ownerId, row, serverTimestamp())
+          });
+          createdCount += 1;
+        }
+      }
+      if (!ops.length) {
+        showToast("No new or updatable materials to save.");
+        return;
+      }
+      await commitOperationsInChunks(ops);
+      closeModal();
+      const parts = [];
+      if (createdCount > 0) parts.push(`${createdCount} added`);
+      if (updatedCount > 0) parts.push(`${updatedCount} updated`);
+      const summaryMsg = parts.join(", ");
+      showToast(`Raw materials saved (${summaryMsg}).`);
+      logBreadcrumb({
+        category: "Inventory",
+        action: sourceLabel,
+        details: `${ops.length} raw materials (${summaryMsg})`,
+        severity: "Success"
+      });
+    } catch (err) {
+      showToast(err?.message || "Failed to save bulk raw materials.");
+    }
+  },
+
+  async saveBulkBoms(boms = [], { duplicateMode = "skip", autoCreateMissingMaterials = true, sourceLabel = "Bulk Added Feed BOMs" } = {}) {
+    const ownerId = state.activeWorkspaceOwnerId;
+    if (!ownerId) {
+      showToast("No active workspace selected.");
+      return;
+    }
+    try {
+      const existingByLower = new Map(
+        state.rawMaterials.map((m) => [String(m.name || "").trim().toLowerCase(), m])
+      );
+      const createdIdByLower = new Map();
+      const ops = [];
+      let createdBoms = 0;
+      let updatedBoms = 0;
+      let createdMaterials = 0;
+
+      const ensureMaterial = (spec) => {
+        const cleanName = String(spec?.name || "").trim();
+        const key = cleanName.toLowerCase();
+        if (!cleanName || existingByLower.has(key) || createdIdByLower.has(key)) return;
+        const rawId = makeDocId("raw");
+        ops.push({
+          type: "set",
+          ref: doc(db, "users", ownerId, "raw_materials", rawId),
+          data: buildRawMaterialCreatePayload(ownerId, spec, serverTimestamp())
+        });
+        createdIdByLower.set(key, rawId);
+        createdMaterials += 1;
+      };
+
+      for (const bom of boms) {
+        if (!bom || !String(bom.productName || "").trim() || !Array.isArray(bom.lines) || !bom.lines.length) continue;
+        if (bom.existingMatch?.id && duplicateMode !== "update") continue;
+
+        const bomType = inferBomType(bom);
+        const bomMeta = getBomTypeMeta(bomType);
+        if (autoCreateMissingMaterials) {
+          for (const spec of bom.missingMaterials || []) ensureMaterial(spec);
+          if (bomType === "PREMIX" || bomType === "BASEMIX") {
+            ensureMaterial({
+              name: bom.productName,
+              category: "Premix & Additives",
+              currentStockKg: 0,
+              reorderThresholdKg: bomType === "BASEMIX" ? 150 : 50,
+              usageSharePct: bomType === "BASEMIX" ? 10 : 1,
+              leadTimeDays: 2,
+              safetyDays: 1,
+              supplierName: bomMeta.supplierDefault,
+              alertsEnabled: true
+            });
+          }
+        }
+
+        const resolvedLines = bom.lines.map((line) => {
+          const key = String(line.materialName || "").trim().toLowerCase();
+          return {
+            ...line,
+            materialId: line.materialId || existingByLower.get(key)?.id || createdIdByLower.get(key) || ""
+          };
+        });
+        const preservedProdMeta = bom.existingMatch?.id ? extractBomProductionMeta(bom.existingMatch) : null;
+        const payloadInput = {
+          productName: bom.productName,
+          section: bom.section,
+          batchBaseKg: bom.batchBaseKg,
+          yieldLossPct: bom.yieldLossPct,
+          bomType,
+          notes: bom.notes || "",
+          lines: resolvedLines,
+          prodMeta: preservedProdMeta
+        };
+
+        if (bom.existingMatch?.id) {
+          ops.push({
+            type: "update",
+            ref: doc(db, "users", ownerId, "boms", bom.existingMatch.id),
+            data: buildBomUpdatePayload(payloadInput, serverTimestamp())
+          });
+          updatedBoms += 1;
+        } else {
+          ops.push({
+            type: "set",
+            ref: doc(db, "users", ownerId, "boms", makeDocId("bom")),
+            data: buildBomCreatePayload(ownerId, payloadInput, serverTimestamp())
+          });
+          createdBoms += 1;
+        }
+      }
+
+      if (!ops.length) {
+        showToast("No new or updatable BOM formulas to save.");
+        return;
+      }
+      await commitOperationsInChunks(ops);
+      closeModal();
+      const parts = [];
+      if (createdBoms > 0) parts.push(`${createdBoms} added`);
+      if (updatedBoms > 0) parts.push(`${updatedBoms} updated`);
+      if (createdMaterials > 0) parts.push(`${createdMaterials} new material(s)`);
+      const summaryMsg = parts.join(", ");
+      showToast(`Feed BOMs saved (${summaryMsg}).`);
+      logBreadcrumb({
+        category: "Inventory",
+        action: sourceLabel,
+        details: `${createdBoms + updatedBoms} BOM(s) (${summaryMsg})`,
+        severity: "Success"
+      });
+    } catch (err) {
+      showToast(err?.message || "Failed to save bulk Feed BOMs.");
+    }
+  },
+
   async saveOrder(existingOrder, input) {
     const ownerId = state.activeWorkspaceOwnerId;
     try {
@@ -4588,6 +4759,21 @@ function render() {
     sidebarToggleBtn.onclick = () => {
       writeSidebarCollapsed(state.user?.uid, !state.sidebarCollapsed);
       applySidebarCollapsedUi();
+    };
+  }
+
+  const agriBotFab = document.getElementById("agri-bot-fab");
+  if (agriBotFab) {
+    const isBotActive = state.activeTab === "ai_ops";
+    agriBotFab.classList.toggle("active", isBotActive);
+    agriBotFab.setAttribute("aria-current", isBotActive ? "page" : "false");
+    agriBotFab.onclick = () => {
+      if (state.activeTab !== "ai_ops") {
+        state.activeTab = "ai_ops";
+        state.searchText = "";
+        render();
+      }
+      window.scrollTo({ top: 0, behavior: "smooth" });
     };
   }
 
@@ -6211,6 +6397,46 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
     };
   }
 
+  const addMultiRawBtn = document.getElementById("add-multi-raw-btn");
+  if (addMultiRawBtn) addMultiRawBtn.onclick = () => openMultiRawMaterialsModal(state, modalActions);
+
+  const importRawCsvBtn = document.getElementById("import-raw-csv-btn");
+  if (importRawCsvBtn) importRawCsvBtn.onclick = () => openImportRawMaterialsModal(state, modalActions, "csv");
+
+  const importRawXlsBtn = document.getElementById("import-raw-xls-btn");
+  if (importRawXlsBtn) importRawXlsBtn.onclick = () => openImportRawMaterialsModal(state, modalActions, "xls");
+
+  const downloadRawTplBtn = document.getElementById("download-raw-template-btn");
+  if (downloadRawTplBtn) downloadRawTplBtn.onclick = () => openRawMaterialTemplateModal(state, modalActions);
+
+  const exportRawXlsBtn = document.getElementById("export-raw-xls-btn");
+  if (exportRawXlsBtn) {
+    exportRawXlsBtn.onclick = () => {
+      const forecasts = computeRawMaterialForecasts({
+        materials: state.rawMaterials,
+        batches: state.batches,
+        schedules: state.schedules,
+        boms: state.boms,
+        lookbackDays: state.simLookbackDays,
+        demandMultiplier: state.rawDemandMultiplier,
+        includeScheduledDemand: state.rawIncludeScheduled,
+        leadTimeOverrideDays: state.rawLeadOverrideDays
+      });
+      const dateStr = todayIsoDate();
+      downloadFile(
+        `feedmill_raw_materials_${dateStr}.xls`,
+        buildRawMaterialsXlsHtml(forecasts, dateStr),
+        "application/vnd.ms-excel"
+      );
+      logBreadcrumb({
+        category: "Inventory",
+        action: "Exported Raw Materials XLS",
+        details: `${forecasts.length} materials`,
+        severity: "Info"
+      });
+    };
+  }
+
   const rawAddPremixBtn = document.getElementById("raw-add-premix-btn");
   if (rawAddPremixBtn) {
     rawAddPremixBtn.onclick = () => openRawMaterialModal(null, modalActions, { defaultSector: "PREMIX" });
@@ -6323,6 +6549,36 @@ function bindViewEvents(viewRoot, summaries, activeRole, kpis = null) {
   const bomAddBasemixBomBtn = document.getElementById("bom-add-basemix-bom-btn");
   if (bomAddBasemixBomBtn) {
     bomAddBasemixBomBtn.onclick = () => openBomModal(state, null, modalActions, { defaultBomType: "BASEMIX" });
+  }
+
+  const addMultiBomBtn = document.getElementById("add-multi-bom-btn");
+  if (addMultiBomBtn) addMultiBomBtn.onclick = () => openMultiBomModal(state, modalActions);
+
+  const importBomCsvBtn = document.getElementById("import-bom-csv-btn");
+  if (importBomCsvBtn) importBomCsvBtn.onclick = () => openImportBomModal(state, modalActions, "csv");
+
+  const importBomXlsBtn = document.getElementById("import-bom-xls-btn");
+  if (importBomXlsBtn) importBomXlsBtn.onclick = () => openImportBomModal(state, modalActions, "xls");
+
+  const downloadBomTplBtn = document.getElementById("download-bom-template-btn");
+  if (downloadBomTplBtn) downloadBomTplBtn.onclick = () => openBomTemplateModal(state, modalActions);
+
+  const exportBomXlsBtn = document.getElementById("export-bom-xls-btn");
+  if (exportBomXlsBtn) {
+    exportBomXlsBtn.onclick = () => {
+      const dateStr = todayIsoDate();
+      downloadFile(
+        `feedmill_feed_boms_${dateStr}.xls`,
+        buildBomExportXlsHtml(state.boms, state.bomBatchScaleKg, dateStr),
+        "application/vnd.ms-excel"
+      );
+      logBreadcrumb({
+        category: "Inventory",
+        action: "Exported Feed BOMs XLS",
+        details: `${state.boms.length} formulas`,
+        severity: "Info"
+      });
+    };
   }
   const bomOpenProdReportBtn = document.getElementById("bom-open-prod-report-btn");
   if (bomOpenProdReportBtn) {

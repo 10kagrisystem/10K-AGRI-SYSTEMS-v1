@@ -1173,7 +1173,7 @@ th {
 .toast {
   position: fixed;
   right: 20px;
-  bottom: 20px;
+  bottom: 86px;
   background: var(--emerald-dark);
   color: #ffffff;
   padding: 12px 16px;
@@ -2798,5 +2798,87 @@ tbody tr.tr-selected:hover td.col-actions-sticky {
 .plant-manager-edit-row input {
   flex: 1;
   min-width: 160px;
+}
+
+/* Floating 10K Agri Bot hover button */
+.agri-bot-fab {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  z-index: 65;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  height: 52px;
+  min-width: 52px;
+  padding: 6px;
+  gap: 0;
+  border: 2px solid var(--emerald);
+  border-radius: 999px;
+  background: #ffffff;
+  color: var(--emerald-dark);
+  box-shadow: 0 8px 24px rgba(11, 61, 41, 0.22);
+  cursor: pointer;
+  overflow: hidden;
+  white-space: nowrap;
+  transition: padding 0.2s ease, gap 0.2s ease, box-shadow 0.2s ease, transform 0.16s ease, background 0.2s ease;
+}
+
+.agri-bot-fab:hover,
+.agri-bot-fab:focus-visible {
+  padding: 6px 16px 6px 6px;
+  gap: 10px;
+  background: #f3fbf7;
+  box-shadow: 0 12px 28px rgba(11, 61, 41, 0.28);
+  transform: translateY(-2px);
+  outline: none;
+}
+
+.agri-bot-fab.active {
+  border-color: var(--emerald-dark);
+  box-shadow: 0 0 0 4px rgba(15, 118, 72, 0.18), 0 8px 24px rgba(11, 61, 41, 0.25);
+}
+
+.agri-bot-fab-logo {
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  object-fit: cover;
+  flex: 0 0 36px;
+  display: block;
+}
+
+.agri-bot-fab-label {
+  font-size: 13.5px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  max-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  transition: max-width 0.22s ease, opacity 0.18s ease;
+}
+
+.agri-bot-fab:hover .agri-bot-fab-label,
+.agri-bot-fab:focus-visible .agri-bot-fab-label {
+  max-width: 130px;
+  opacity: 1;
+}
+
+@media (max-width: 900px) {
+  .agri-bot-fab {
+    right: 16px;
+    bottom: 16px;
+    height: 48px;
+    min-width: 48px;
+    padding: 5px;
+  }
+  .agri-bot-fab-logo {
+    width: 34px;
+    height: 34px;
+    flex: 0 0 34px;
+  }
+  .toast {
+    bottom: 74px;
+  }
 }
 

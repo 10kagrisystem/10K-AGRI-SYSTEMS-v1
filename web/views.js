@@ -49,7 +49,7 @@ import {
   summarizeSelectedOrders,
   summarizeSelectedSkus,
   todayIsoDate
-} from "./operations.js?v=20261228c";
+} from "./operations.js?v=20261228d";
 
 function buildProductSectionMap(skus = []) {
   const map = new Map();
@@ -1278,11 +1278,16 @@ export function renderMaterialsTab(state, activeRole) {
                         ? "+ Add Liquid"
                         : "+ Add Material"
                 }</button>
+                 <button id="add-multi-raw-btn" type="button" class="btn btn-sm">+ Add Multiple Materials</button>
+                 <button id="import-raw-csv-btn" type="button" class="btn btn-sm">Import CSV</button>
+                 <button id="import-raw-xls-btn" type="button" class="btn btn-sm">Import XLS</button>
+                 <button id="download-raw-template-btn" type="button" class="btn btn-sm" title="Download XLS/CSV template or copy template rows to clipboard">Download Template</button>
                  ${sub !== "premix" ? `<button id="raw-add-premix-btn" type="button" class="btn btn-sm">+ Premix</button>` : ""}
                  ${sub !== "basemix" ? `<button id="raw-add-basemix-btn" type="button" class="btn btn-sm">+ Basemix</button>` : ""}`
               : ""
           }
           <button id="export-csv-btn" class="btn btn-sm">Export CSV</button>
+          <button id="export-raw-xls-btn" type="button" class="btn btn-sm">Export XLS</button>
         </div>
       </div>
 
@@ -1509,12 +1514,17 @@ export function renderBomTab(state, activeRole) {
             activeRole.canWriteOperations
               ? `<button id="bom-add-premix-bom-btn" type="button" class="btn btn-sm">+ Premix BOM</button>
                  <button id="bom-add-basemix-bom-btn" type="button" class="btn btn-sm">+ Basemix BOM</button>
-                 <button id="bom-add-btn" type="button" class="btn btn-primary btn-sm">+ Finished Goods BOM</button>`
+                 <button id="bom-add-btn" type="button" class="btn btn-primary btn-sm">+ Finished Goods BOM</button>
+                 <button id="add-multi-bom-btn" type="button" class="btn btn-sm">+ Add Multiple BOMs</button>
+                 <button id="import-bom-csv-btn" type="button" class="btn btn-sm">Import CSV</button>
+                 <button id="import-bom-xls-btn" type="button" class="btn btn-sm">Import XLS</button>
+                 <button id="download-bom-template-btn" type="button" class="btn btn-sm" title="Download XLS/CSV template or copy template rows to clipboard">Download Template</button>`
               : ""
           }
           <button id="bom-open-prod-report-btn" type="button" class="btn btn-sm">Production Summary (${prodSummary.totalRuns})</button>
           <button type="button" class="btn btn-sm" data-goto-tab="materials">Materials (${(state.rawMaterials || []).length})</button>
           <button id="export-csv-btn" type="button" class="btn btn-sm">Export CSV</button>
+          <button id="export-bom-xls-btn" type="button" class="btn btn-sm">Export XLS</button>
         </div>
       </div>
 

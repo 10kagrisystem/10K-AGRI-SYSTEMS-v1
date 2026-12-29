@@ -39,9 +39,21 @@ import {
   buildBatchCreatePayload,
   buildBatchDeleteMaterialPlan,
   buildBomCreatePayload,
+  buildBomExportTsv,
+  buildBomExportXlsHtml,
+  buildBomImportCsvTemplate,
+  buildBomImportTemplateTsv,
+  buildBomImportTemplateXls,
   buildBomProductionCsvRows,
   buildBomProductionSummary,
   buildBomProductionSummaryText,
+  buildRawMaterialImportCsvTemplate,
+  buildRawMaterialImportTemplateTsv,
+  buildRawMaterialImportTemplateXls,
+  buildRawMaterialsInventoryTsv,
+  buildRawMaterialsXlsHtml,
+  parseBulkBomCsv,
+  parseBulkRawMaterialCsv,
   buildBreadcrumbPayload,
   extractBomProductionMeta,
   formatBomNotesWithProduction,
@@ -2701,6 +2713,69 @@ test("sidebar tab customization normalizes prefs, prevents hiding all tabs, and 
   assert.deepEqual(moveSidebarTabByOffset(defaultIds, "summary", -1), defaultIds);
   assert.deepEqual(moveSidebarTabByOffset(defaultIds, "orders", 1), ["summary", "sheets", "orders", "history"]);
   assert.deepEqual(moveSidebarTabByOffset(defaultIds, "sheets", -2), ["sheets", "summary", "orders", "history"]);
+});
+
+test("raw materials bulk CSV/TSV/XLS templates round-trip cleanly with duplicate detection", () => {
+  const csvTpl = buildRawMaterialImportCsvTemplate();
+  const parsedCsv = parseBulkRawMaterialCsv(csvTpl, {
+    existingMaterials: [{ id: "raw_1", name: "Yellow Corn (Sample)" }]
+  });
+  assert.equal(parsedCsv.errors.length, 0);
+  assert.equal(parsedCsv.rows.length, 3);
+  assert.equal(parsedCsv.rows[0].existingMatch?.id, "raw_1");
+  assert.equal(parsedCsv.rows[1].sectorId, "MICRO_FAST");
+  assert.equal(parsedCsv.rows[2].sectorId, "BASEMIX");
+  assert.equal(parsedCsv.duplicateCount, 1);
+
+  const parsedTsv = parseBulkRawMaterialCsv(buildRawMaterialImportTemplateTsv());
+  assert.equal(parsedTsv.rows.length, 3);
+
+  const parsedXls = parseBulkRawMaterialCsv(buildRawMaterialImportTemplateXls());
+  assert.equal(parsedXls.rows.length, 3);
+
+  const liveTsv = buildRawMaterialsInventoryTsv([
+    { name: "Fish Meal", category: "Protein Meals", currentStockKg: 400, reorderThresholdKg: 100, usageSharePct: 5, leadTimeDays: 4, safetyDays: 2, supplierName: "Macro Grain Supply", lastRestockedDate: "2026-12-20", alertsEnabled: true }
+  ]);
+  assert.match(liveTsv, /Fish Meal/);
+
+  const xlsExport = buildRawMaterialsXlsHtml([
+    { material: { name: "<script>alert(1)</script>", category: "Protein Meals", currentStockKg: 10, reorderThresholdKg: 5, supplierName: "Macro", lastRestockedDate: "2026-12-20" }, sector: { label: "Macro" }, movementTag: "FAST", simulatedAvgDailyKg: 2, projectedRunOutLabel: "5d", recommendedRestockKg: 20, status: "Healthy" }
+  ], "2026-12-28");
+  assert.doesNotMatch(xlsExport, /<script>/);
+  assert.match(xlsExport, /&lt;script&gt;/);
+});
+
+test("feed BOM bulk CSV/TSV/XLS templates group lines into formulas and flag missing materials", () => {
+  const parsedCsv = parseBulkBomCsv(buildBomImportCsvTemplate(), {
+    existingMaterials: [{ id: "mat_corn", name: "Yellow Corn (Sample)", category: "Grains & Energy", supplierName: "Macro Grain Supply" }],
+    existingBoms: [{ id: "bom_1", productName: "Swine Vitamin Premix (Sample)", section: "SAN ROQUE", notes: "[Premix BOM]" }]
+  });
+  assert.equal(parsedCsv.errors.length, 0);
+  assert.equal(parsedCsv.lineRows.length, 4);
+  assert.equal(parsedCsv.boms.length, 2);
+
+  const premix = parsedCsv.boms.find((b) => b.bomType === "PREMIX");
+  assert.ok(premix);
+  assert.equal(premix.existingMatch?.id, "bom_1");
+  assert.equal(premix.lines.length, 2);
+  assert.equal(premix.totalPct, 100);
+  assert.equal(premix.missingMaterials.length, 2);
+
+  const fg = parsedCsv.boms.find((b) => b.bomType === "FINISHED_GOODS");
+  assert.ok(fg);
+  assert.equal(fg.lines.length, 2);
+  assert.equal(fg.totalPct, 100);
+  assert.equal(fg.missingMaterials.length, 1); // Yellow Corn matched, Soybean Meal missing
+
+  assert.equal(parseBulkBomCsv(buildBomImportTemplateTsv()).boms.length, 2);
+  assert.equal(parseBulkBomCsv(buildBomImportTemplateXls()).boms.length, 2);
+
+  const exportTsv = buildBomExportTsv(parsedCsv.boms);
+  assert.match(exportTsv, /Swine Vitamin Premix/);
+
+  const exportXls = buildBomExportXlsHtml(parsedCsv.boms, 500, "2026-12-28");
+  assert.match(exportXls, /FEED BILL OF MATERIALS/);
+  assert.match(exportXls, /500\.00/);
 });
 
 

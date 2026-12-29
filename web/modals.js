@@ -9,6 +9,11 @@ import {
   RETURN_REASONS,
   SCHEDULE_PRIORITIES,
   SELECTIVE_RESET_COLLECTION_OPTIONS,
+  buildBomExportTsv,
+  buildBomImportCsvTemplate,
+  buildBomImportTemplateHeadersTsv,
+  buildBomImportTemplateTsv,
+  buildBomImportTemplateXls,
   buildBomProductionCsvRows,
   buildBomProductionSummary,
   buildBomProductionSummaryText,
@@ -16,6 +21,11 @@ import {
   buildGroupedScheduleSeedsFromOrders,
   buildMailtoUrl,
   buildOrderBatchDispatchSeedRows,
+  buildRawMaterialImportCsvTemplate,
+  buildRawMaterialImportTemplateHeadersTsv,
+  buildRawMaterialImportTemplateTsv,
+  buildRawMaterialImportTemplateXls,
+  buildRawMaterialsInventoryTsv,
   buildSkuImportCsvTemplate,
   buildSkuImportTemplateHeadersTsv,
   buildSkuImportTemplateTsv,
@@ -29,6 +39,8 @@ import {
   countRecordsUsingPlant,
   filterUnifiedBomMaterials,
   findMatchingBomForProduct,
+  findMatchingExistingBom,
+  findMatchingExistingRawMaterial,
   findMatchingExistingSku,
   formatBags,
   formatKg,
@@ -45,19 +57,24 @@ import {
   moveSidebarTabByOffset,
   normalizeCustomMaterialAdjustments,
   normalizeSidebarTabPrefs,
+  parseBulkBomCsv,
+  parseBulkRawMaterialCsv,
   parseBulkSkuCsv,
+  resolveBomTypeInput,
+  resolveMaterialSectorInput,
+  resolveRawCategoryInput,
   resolveWorkspacePlants,
   sanitizePlantName,
   stripBomTypeTag,
   todayIsoDate,
   validateSelectiveResetInput
-} from "./operations.js?v=20261228c";
+} from "./operations.js?v=20261228d";
 import {
   canvasToBlob,
   copySnapshotImageToClipboard,
   downloadSnapshotJpeg,
   renderSnapshotToCanvas
-} from "./snapshot.js?v=20261228c";
+} from "./snapshot.js?v=20261228d";
 
 function getPlantOptions(state, currentValue = "") {
   const base = resolveWorkspacePlants(state || {});
@@ -7400,6 +7417,1440 @@ export function openCustomizeTabsModal(tabs = [], currentPrefs = null, onSave) {
       };
 
       draw();
+    }
+  );
+}
+
+// =========================================================================
+// RAW MATERIALS: BULK ADD, TEMPLATE & CSV/XLS IMPORT MODALS
+// =========================================================================
+
+export function openMultiRawMaterialsModal(state, actions, opts = {}) {
+  const requestedSector = opts?.defaultSector || (
+    state?.materialsSubTab === "premix"
+      ? "PREMIX"
+      : state?.materialsSubTab === "basemix"
+      ? "BASEMIX"
+      : state?.materialsSubTab === "micro"
+      ? "MICRO_FAST"
+      : "MACRO"
+  );
+  const initialSector = MATERIAL_SECTOR_OPTIONS.some((s) => s.id === requestedSector)
+    ? requestedSector
+    : "MACRO";
+  const initialCategory =
+    state?.materialsSubTab === "liquid"
+      ? "Liquids & Oils"
+      : initialSector === "PREMIX" || initialSector === "BASEMIX" || initialSector.startsWith("MICRO_")
+      ? "Premix & Additives"
+      : RAW_CATEGORIES[0];
+  const existingMaterials = state?.rawMaterials || [];
+
+  const makeBlankRow = () => ({
+    name: "",
+    sectorId: initialSector,
+    category: initialCategory,
+    currentStockKg: "0",
+    reorderThresholdKg: initialSector === "PREMIX" ? "50" : initialSector === "BASEMIX" ? "150" : "100",
+    usageSharePct: initialSector === "PREMIX" ? "1" : initialSector === "BASEMIX" ? "10" : "5",
+    leadTimeDays: "3",
+    safetyDays: "2",
+    supplierName: formatSupplierTagForSector(initialSector, ""),
+    lastRestockedDate: todayIsoDate(),
+    alertsEnabled: true
+  });
+
+  const draftRows = [makeBlankRow(), makeBlankRow(), makeBlankRow()];
+  let duplicateMode = "skip";
+
+  openModal(
+    "Add Multiple Raw Materials",
+    `
+      <form id="multi-raw-form" class="form-grid">
+        <div class="sku-bulk-toolbar">
+          <div class="sim-group">
+            <label for="multi-raw-default-sector">Default Sector:</label>
+            <select id="multi-raw-default-sector">
+              ${MATERIAL_SECTOR_OPTIONS.map((s) => `<option value="${escapeAttr(s.id)}" ${s.id === initialSector ? "selected" : ""}>${escapeAttr(s.label)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="sim-group">
+            <label for="multi-raw-default-cat">Default Category:</label>
+            <select id="multi-raw-default-cat">
+              ${RAW_CATEGORIES.map((c) => `<option value="${escapeAttr(c)}" ${c === initialCategory ? "selected" : ""}>${escapeAttr(c)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="sim-group">
+            <label for="multi-raw-dup-mode">Existing Item:</label>
+            <select id="multi-raw-dup-mode">
+              <option value="skip" selected>Skip Existing</option>
+              <option value="update">Update Existing</option>
+            </select>
+          </div>
+          <div class="bom-toolbar-actions">
+            <button type="button" id="multi-raw-apply-defaults-btn" class="btn btn-sm">Apply Defaults to All</button>
+            <button type="button" id="multi-raw-add-row-btn" class="btn btn-sm">+ Add Row</button>
+            <button type="button" id="multi-raw-add-5-btn" class="btn btn-sm">+ 5 Rows</button>
+            <button type="button" id="multi-raw-paste-clip-btn" class="btn btn-sm">Paste Clip</button>
+            <button type="button" id="multi-raw-template-btn" class="btn btn-sm">Template</button>
+            <button type="button" id="multi-raw-switch-csv-btn" class="btn btn-sm">Import XLS / CSV</button>
+          </div>
+        </div>
+
+        <div id="multi-raw-paste-box" class="sku-csv-dropzone hidden" style="padding:10px 12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+            <strong style="font-size:12px;">Paste Excel / Google Sheets / CSV Rows</strong>
+            <div class="bom-toolbar-actions">
+              <button type="button" id="multi-raw-paste-apply-btn" class="btn btn-primary btn-sm">Load into Grid</button>
+              <button type="button" id="multi-raw-paste-close-btn" class="btn btn-sm">Hide</button>
+            </div>
+          </div>
+          <textarea id="multi-raw-paste-textarea" rows="3" placeholder="Paste rows copied from Excel, Google Sheets, or the Raw Material Template here..." style="font-family:monospace; font-size:12px; width:100%;"></textarea>
+        </div>
+
+        <div id="multi-raw-summary" class="bom-summary-indicator" style="margin-top:0;"></div>
+
+        <div class="table-wrap sku-bulk-table-wrap">
+          <table class="sku-bulk-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Material Name *</th>
+                <th>Sector</th>
+                <th>Category</th>
+                <th>Stock kg</th>
+                <th>Min kg</th>
+                <th>Share %</th>
+                <th>Lead d</th>
+                <th>Supplier Tag</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="multi-raw-tbody"></tbody>
+          </table>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+          <span style="font-size:12px; color:var(--muted);">Blank material name rows are ignored automatically.</span>
+          <div class="action-cell">
+            <button type="button" id="multi-raw-cancel-btn" class="btn btn-sm">Cancel</button>
+            <button type="submit" id="multi-raw-submit-btn" class="btn btn-primary">Save All Materials (0)</button>
+          </div>
+        </div>
+      </form>
+    `,
+    (root) => {
+      root.querySelector(".modal")?.classList.add("modal-wide");
+      const form = root.querySelector("#multi-raw-form");
+      const defSectorEl = root.querySelector("#multi-raw-default-sector");
+      const defCatEl = root.querySelector("#multi-raw-default-cat");
+      const dupModeEl = root.querySelector("#multi-raw-dup-mode");
+      const tbody = root.querySelector("#multi-raw-tbody");
+      const summaryEl = root.querySelector("#multi-raw-summary");
+      const submitBtn = root.querySelector("#multi-raw-submit-btn");
+      const pasteBox = root.querySelector("#multi-raw-paste-box");
+      const pasteArea = root.querySelector("#multi-raw-paste-textarea");
+
+      const computeReady = () => {
+        const seen = new Set();
+        const ready = [];
+        for (const r of draftRows) {
+          const name = String(r.name || "").trim();
+          if (!name) continue;
+          const key = name.toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const sectorId = resolveMaterialSectorInput(r.sectorId, defSectorEl.value);
+          const existingMatch = findMatchingExistingRawMaterial(existingMaterials, name);
+          if (existingMatch && duplicateMode !== "update") continue;
+          ready.push({
+            name: name.slice(0, 120),
+            sectorId,
+            category: resolveRawCategoryInput(r.category, sectorId, defCatEl.value),
+            currentStockKg: Math.max(0, Number(r.currentStockKg || 0) || 0),
+            reorderThresholdKg: Math.max(0, Number(r.reorderThresholdKg || 0) || 0),
+            usageSharePct: Math.min(100, Math.max(0.1, Number(r.usageSharePct || 5) || 5)),
+            leadTimeDays: Math.min(60, Math.max(1, Math.round(Number(r.leadTimeDays || 3) || 3))),
+            safetyDays: Math.min(30, Math.max(0, Math.round(Number(r.safetyDays || 2) || 2))),
+            supplierName: formatSupplierTagForSector(sectorId, r.supplierName),
+            lastRestockedDate: r.lastRestockedDate || todayIsoDate(),
+            alertsEnabled: r.alertsEnabled !== false,
+            existingMatch
+          });
+        }
+        return ready;
+      };
+
+      const renderSummary = () => {
+        const namedCount = draftRows.filter((r) => String(r.name || "").trim().length > 0).length;
+        const ready = computeReady();
+        const newCount = ready.filter((r) => !r.existingMatch).length;
+        const updCount = ready.filter((r) => Boolean(r.existingMatch)).length;
+        const totalKg = ready.reduce((s, r) => s + Number(r.currentStockKg || 0), 0);
+        summaryEl.innerHTML = `
+          <div class="bom-ind-grid">
+            <div class="bom-ind-cell">
+              <span class="bom-ind-label">Ready to Save</span>
+              <strong>${ready.length} material${ready.length === 1 ? "" : "s"}</strong>
+              <span class="bom-ind-sub">New ${newCount}${duplicateMode === "update" ? ` • Update ${updCount}` : ""} (${namedCount} named)</span>
+            </div>
+            <div class="bom-ind-cell">
+              <span class="bom-ind-label">Total Stock Value</span>
+              <strong>${escapeAttr(formatKg(totalKg))} kg</strong>
+              <span class="bom-ind-sub">${draftRows.length} row(s) in grid</span>
+            </div>
+            <div class="bom-ind-cell">
+              <span class="bom-ind-label">Existing Match Rule</span>
+              <strong>${duplicateMode === "update" ? "Update Existing" : "Skip Existing"}</strong>
+              <span class="bom-ind-sub">Duplicate names inside grid ignored</span>
+            </div>
+          </div>
+        `;
+        submitBtn.textContent = `Save All Materials (${ready.length})`;
+        submitBtn.disabled = ready.length === 0;
+      };
+
+      const renderRows = () => {
+        tbody.innerHTML = draftRows
+          .map((r, idx) => {
+            const match = r.name.trim() ? findMatchingExistingRawMaterial(existingMaterials, r.name) : null;
+            const statusHint = match
+              ? duplicateMode === "update"
+                ? `<div style="font-size:10px; color:#b45309; font-weight:700;">Will update existing</div>`
+                : `<div style="font-size:10px; color:var(--muted);">Exists (will skip)</div>`
+              : "";
+            return `
+              <tr data-raw-row-idx="${idx}">
+                <td style="font-size:11px; color:var(--muted);">${idx + 1}</td>
+                <td>
+                  <input type="text" data-field="name" value="${escapeAttr(r.name)}" placeholder="e.g., Soybean Meal" style="min-width:170px;" />
+                  ${statusHint}
+                </td>
+                <td>
+                  <select data-field="sectorId" style="min-width:135px;">
+                    ${MATERIAL_SECTOR_OPTIONS.map((s) => `<option value="${escapeAttr(s.id)}" ${s.id === r.sectorId ? "selected" : ""}>${escapeAttr(s.label)}</option>`).join("")}
+                  </select>
+                </td>
+                <td>
+                  <select data-field="category" style="min-width:130px;">
+                    ${RAW_CATEGORIES.map((c) => `<option value="${escapeAttr(c)}" ${c === r.category ? "selected" : ""}>${escapeAttr(c)}</option>`).join("")}
+                  </select>
+                </td>
+                <td><input type="number" step="0.1" min="0" data-field="currentStockKg" value="${escapeAttr(r.currentStockKg)}" style="width:82px;" /></td>
+                <td><input type="number" step="0.1" min="0" data-field="reorderThresholdKg" value="${escapeAttr(r.reorderThresholdKg)}" style="width:74px;" /></td>
+                <td><input type="number" step="0.1" min="0.1" max="100" data-field="usageSharePct" value="${escapeAttr(r.usageSharePct)}" style="width:62px;" /></td>
+                <td><input type="number" step="1" min="1" max="60" data-field="leadTimeDays" value="${escapeAttr(r.leadTimeDays)}" style="width:54px;" /></td>
+                <td><input type="text" data-field="supplierName" value="${escapeAttr(r.supplierName)}" placeholder="Sector / supplier" style="min-width:130px;" /></td>
+                <td><button type="button" class="btn btn-danger btn-sm" data-remove-raw-row="${idx}" ${draftRows.length <= 1 ? "disabled" : ""} style="padding:3px 8px;">×</button></td>
+              </tr>
+            `;
+          })
+          .join("");
+
+        tbody.querySelectorAll("tr[data-raw-row-idx]").forEach((tr) => {
+          const idx = Number(tr.dataset.rawRowIdx);
+          tr.querySelectorAll("[data-field]").forEach((el) => {
+            const field = el.dataset.field;
+            const handle = () => {
+              draftRows[idx][field] = el.value;
+              if (field === "sectorId") {
+                draftRows[idx].supplierName = formatSupplierTagForSector(el.value, draftRows[idx].supplierName);
+                const supInput = tr.querySelector('[data-field="supplierName"]');
+                if (supInput) supInput.value = draftRows[idx].supplierName;
+              }
+              renderSummary();
+            };
+            el.addEventListener("input", handle);
+            el.addEventListener("change", () => {
+              handle();
+              if (field === "name") renderRows();
+            });
+          });
+        });
+
+        tbody.querySelectorAll("[data-remove-raw-row]").forEach((btn) => {
+          btn.onclick = () => {
+            const idx = Number(btn.dataset.removeRawRow);
+            if (draftRows.length > 1) {
+              draftRows.splice(idx, 1);
+              renderRows();
+            }
+          };
+        });
+
+        renderSummary();
+      };
+
+      const applyClipTextToGrid = (rawText) => {
+        const parsed = parseBulkRawMaterialCsv(rawText, {
+          defaultSector: defSectorEl.value,
+          defaultCategory: defCatEl.value,
+          existingMaterials
+        });
+        if (!parsed.rows.length) {
+          actions.showToast?.(parsed.errors[0] || "No valid material rows found in clip.");
+          return false;
+        }
+        // Drop trailing blank placeholder rows before appending
+        while (draftRows.length && !String(draftRows[draftRows.length - 1].name || "").trim()) {
+          draftRows.pop();
+        }
+        parsed.rows.forEach((r) => {
+          draftRows.push({
+            name: r.name,
+            sectorId: r.sectorId,
+            category: r.category,
+            currentStockKg: String(r.currentStockKg),
+            reorderThresholdKg: String(r.reorderThresholdKg),
+            usageSharePct: String(r.usageSharePct),
+            leadTimeDays: String(r.leadTimeDays),
+            safetyDays: String(r.safetyDays),
+            supplierName: r.supplierName,
+            lastRestockedDate: r.lastRestockedDate,
+            alertsEnabled: r.alertsEnabled
+          });
+        });
+        renderRows();
+        pasteBox.classList.add("hidden");
+        pasteArea.value = "";
+        actions.showToast?.(`Loaded ${parsed.rows.length} material row(s) into grid.`);
+        return true;
+      };
+
+      dupModeEl.onchange = () => {
+        duplicateMode = dupModeEl.value;
+        renderRows();
+      };
+      root.querySelector("#multi-raw-apply-defaults-btn").onclick = () => {
+        const sec = defSectorEl.value;
+        const cat = defCatEl.value;
+        draftRows.forEach((r) => {
+          r.sectorId = sec;
+          r.category = cat;
+          r.supplierName = formatSupplierTagForSector(sec, r.supplierName);
+        });
+        renderRows();
+        actions.showToast?.("Applied default sector & category to all rows.");
+      };
+      root.querySelector("#multi-raw-add-row-btn").onclick = () => {
+        draftRows.push(makeBlankRow());
+        renderRows();
+      };
+      root.querySelector("#multi-raw-add-5-btn").onclick = () => {
+        for (let i = 0; i < 5; i += 1) draftRows.push(makeBlankRow());
+        renderRows();
+      };
+      root.querySelector("#multi-raw-paste-clip-btn").onclick = async () => {
+        if (navigator.clipboard?.readText) {
+          try {
+            const clip = await navigator.clipboard.readText();
+            if (clip && clip.trim()) {
+              pasteArea.value = clip;
+              if (applyClipTextToGrid(clip)) return;
+            }
+          } catch (_) {
+            // Fall back to inline paste textarea
+          }
+        }
+        pasteBox.classList.toggle("hidden");
+        if (!pasteBox.classList.contains("hidden")) pasteArea.focus();
+      };
+      root.querySelector("#multi-raw-paste-apply-btn").onclick = () => applyClipTextToGrid(pasteArea.value);
+      root.querySelector("#multi-raw-paste-close-btn").onclick = () => pasteBox.classList.add("hidden");
+      root.querySelector("#multi-raw-template-btn").onclick = () => openRawMaterialTemplateModal(state, actions);
+      root.querySelector("#multi-raw-switch-csv-btn").onclick = () => openImportRawMaterialsModal(state, actions, "xls");
+      root.querySelector("#multi-raw-cancel-btn").onclick = closeModal;
+
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        const ready = computeReady();
+        if (!ready.length) return;
+        await actions.saveBulkRawMaterials(ready, { duplicateMode, sourceLabel: "Bulk Added Raw Materials" });
+      };
+
+      renderRows();
+    }
+  );
+}
+
+export function openRawMaterialTemplateModal(state, actions) {
+  const fullClip = buildRawMaterialImportTemplateTsv();
+  const headersOnlyClip = buildRawMaterialImportTemplateHeadersTsv();
+  const liveMaterials = state?.rawMaterials || [];
+  const liveClip = buildRawMaterialsInventoryTsv(liveMaterials);
+
+  openModal(
+    "Raw Materials Template & Copy-Paste Clips",
+    `
+      <div class="form-grid">
+        <div class="sku-csv-dropzone">
+          <div style="display:grid; gap:4px;">
+            <strong style="font-size:13px;">Download Template File</strong>
+            <div style="font-size:12px; color:var(--muted); line-height:1.45;">
+              Download an Excel-ready <code>.xls</code> or <code>.csv</code> template, edit your raw materials, premixes, and basemixes, then upload via <strong>Import XLS</strong> or <strong>Import CSV</strong>.
+            </div>
+          </div>
+          <div class="bom-toolbar-actions">
+            <button type="button" id="raw-tpl-dl-xls-btn" class="btn btn-primary btn-sm">Download XLS Template</button>
+            <button type="button" id="raw-tpl-dl-csv-btn" class="btn btn-sm">Download CSV Template</button>
+          </div>
+        </div>
+
+        <div class="sku-csv-dropzone" style="background:#f8fafc; border-color:var(--border);">
+          <div style="display:grid; gap:4px;">
+            <strong style="font-size:13px;">Easy Copy &amp; Paste Clips (Excel / Google Sheets / Grid)</strong>
+            <div style="font-size:12px; color:var(--muted); line-height:1.45;">
+              One click copies tab-separated columns ready to paste into Excel, Google Sheets, <strong>Import XLS / CSV</strong>, or <strong>+ Add Multiple Materials</strong>.
+            </div>
+          </div>
+          <div class="bom-toolbar-actions">
+            <button type="button" id="raw-tpl-copy-full-btn" class="btn btn-sm">Copy Template Clip (Headers + 3 Rows)</button>
+            <button type="button" id="raw-tpl-copy-headers-btn" class="btn btn-sm">Copy Headers Only</button>
+            <button type="button" id="raw-tpl-copy-live-btn" class="btn btn-sm" ${liveMaterials.length ? "" : "disabled"}>Copy Live Materials (${liveMaterials.length})</button>
+          </div>
+          <div class="form-field" style="margin-top:4px;">
+            <label for="raw-tpl-clip-preview">Tab-Separated Clip Preview</label>
+            <textarea id="raw-tpl-clip-preview" rows="5" readonly style="font-family:monospace; font-size:12px; background:#ffffff;">${escapeAttr(fullClip)}</textarea>
+          </div>
+          <div style="font-size:11px; color:var(--muted);">
+            Valid Sectors: <code>MACRO</code>, <code>MICRO_FAST</code>, <code>MICRO_SLOW</code>, <code>MICRO_NON_MOVING</code>, <code>PREMIX</code>, <code>BASEMIX</code>
+          </div>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+          <div class="bom-toolbar-actions">
+            <button type="button" id="raw-tpl-goto-import-xls-btn" class="btn btn-sm">Open Import XLS</button>
+            <button type="button" id="raw-tpl-goto-import-csv-btn" class="btn btn-sm">Open Import CSV</button>
+            <button type="button" id="raw-tpl-goto-multi-btn" class="btn btn-sm">Open Multiple Materials Grid</button>
+          </div>
+          <button type="button" id="raw-tpl-close-btn" class="btn btn-sm">Close</button>
+        </div>
+      </div>
+    `,
+    (root) => {
+      root.querySelector(".modal")?.classList.add("modal-wide");
+      const previewEl = root.querySelector("#raw-tpl-clip-preview");
+      root.querySelector("#raw-tpl-dl-xls-btn").onclick = () => {
+        actions.downloadTextFile?.(
+          `raw_materials_import_template_${todayIsoDate()}.xls`,
+          buildRawMaterialImportTemplateXls(),
+          "application/vnd.ms-excel"
+        );
+      };
+      root.querySelector("#raw-tpl-dl-csv-btn").onclick = () => {
+        actions.downloadTextFile?.(
+          `raw_materials_import_template_${todayIsoDate()}.csv`,
+          buildRawMaterialImportCsvTemplate(),
+          "text/csv;charset=utf-8;"
+        );
+      };
+      root.querySelector("#raw-tpl-copy-full-btn").onclick = () => {
+        previewEl.value = fullClip;
+        actions.copyTextToClipboard?.(fullClip, "Copied Raw Materials template rows to clipboard.");
+      };
+      root.querySelector("#raw-tpl-copy-headers-btn").onclick = () => {
+        previewEl.value = headersOnlyClip;
+        actions.copyTextToClipboard?.(headersOnlyClip, "Copied Raw Materials template headers to clipboard.");
+      };
+      root.querySelector("#raw-tpl-copy-live-btn").onclick = () => {
+        previewEl.value = liveClip;
+        actions.copyTextToClipboard?.(liveClip, `Copied ${liveMaterials.length} live material(s) to clipboard.`);
+      };
+      root.querySelector("#raw-tpl-goto-import-xls-btn").onclick = () => openImportRawMaterialsModal(state, actions, "xls");
+      root.querySelector("#raw-tpl-goto-import-csv-btn").onclick = () => openImportRawMaterialsModal(state, actions, "csv");
+      root.querySelector("#raw-tpl-goto-multi-btn").onclick = () => openMultiRawMaterialsModal(state, actions);
+      root.querySelector("#raw-tpl-close-btn").onclick = closeModal;
+    }
+  );
+}
+
+export function openImportRawMaterialsModal(state, actions, initialMode = "csv") {
+  const isXlsMode = initialMode === "xls";
+  const initialSector =
+    state?.materialsSubTab === "premix"
+      ? "PREMIX"
+      : state?.materialsSubTab === "basemix"
+      ? "BASEMIX"
+      : state?.materialsSubTab === "micro"
+      ? "MICRO_FAST"
+      : "MACRO";
+  openModal(
+    isXlsMode ? "Import Raw Materials from XLS / Excel" : "Import Raw Materials from CSV",
+    `
+      <form id="import-raw-csv-form" class="form-grid">
+        <div class="sku-csv-dropzone">
+          <div style="display:grid; gap:4px;">
+            <strong style="font-size:13px;">Upload XLS / XLSX / CSV File or Paste Excel / Sheets Clip</strong>
+            <div style="font-size:12px; color:var(--muted); line-height:1.45;">
+              Supported columns: <code>Material Name, Sector, Category, Current Stock (kg), Reorder Threshold (kg), Usage Share (%), Lead Time (days), Safety Days, Supplier Tag, Last Restocked Date, Alerts Enabled</code>
+            </div>
+          </div>
+          <div class="bom-toolbar-actions">
+            <label class="btn btn-primary btn-sm" style="cursor:pointer;">
+              ${isXlsMode ? "Choose XLS / Excel File" : "Choose CSV / XLS File"}
+              <input id="raw-csv-file-input" type="file" accept=".xls,.xlsx,.csv,.tsv,.txt,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,text/tab-separated-values" style="display:none;" />
+            </label>
+            <button type="button" id="raw-xls-dl-tpl-btn" class="btn btn-sm">Download XLS Template</button>
+            <button type="button" id="raw-csv-dl-tpl-btn" class="btn btn-sm">Download CSV Template</button>
+            <button type="button" id="raw-csv-copy-clip-btn" class="btn btn-sm">Copy Template Clip</button>
+            <button type="button" id="raw-csv-paste-clip-btn" class="btn btn-sm">Paste Clipboard</button>
+          </div>
+          <div id="raw-csv-file-badge" style="font-size:12px; color:var(--emerald-dark); font-weight:600;"></div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="raw-csv-default-sector">Default Sector (when omitted)</label>
+            <select id="raw-csv-default-sector">
+              ${MATERIAL_SECTOR_OPTIONS.map((s) => `<option value="${escapeAttr(s.id)}" ${s.id === initialSector ? "selected" : ""}>${escapeAttr(s.label)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="raw-csv-dup-mode">If Material Already Exists</label>
+            <select id="raw-csv-dup-mode">
+              <option value="skip" selected>Skip Existing Materials (Recommended)</option>
+              <option value="update">Update Existing Materials</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label for="raw-csv-textarea">Spreadsheet / CSV / Paste Clip Content</label>
+          <textarea id="raw-csv-textarea" rows="6" placeholder="Paste rows from Excel, Google Sheets, or CSV here..." style="font-family:monospace; font-size:12px;"></textarea>
+        </div>
+
+        <div id="raw-csv-summary" class="bom-summary-indicator" style="margin-top:0;"></div>
+        <div id="raw-csv-errors" class="banner banner-warn hidden" style="display:grid; gap:4px; margin:0; padding:10px 12px; font-size:12px;"></div>
+        <div id="raw-csv-preview" class="sku-csv-preview-box hidden"></div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+          <button type="button" id="raw-csv-switch-multi-btn" class="btn btn-sm">Switch to Manual Multi-Material Grid</button>
+          <div class="action-cell">
+            <button type="button" id="raw-csv-cancel-btn" class="btn btn-sm">Cancel</button>
+            <button type="submit" id="raw-csv-submit-btn" class="btn btn-primary" disabled>Import Materials (0)</button>
+          </div>
+        </div>
+      </form>
+    `,
+    (root) => {
+      root.querySelector(".modal")?.classList.add("modal-wide");
+      const form = root.querySelector("#import-raw-csv-form");
+      const fileInput = root.querySelector("#raw-csv-file-input");
+      const fileBadge = root.querySelector("#raw-csv-file-badge");
+      const defSectorEl = root.querySelector("#raw-csv-default-sector");
+      const dupModeEl = root.querySelector("#raw-csv-dup-mode");
+      const textarea = root.querySelector("#raw-csv-textarea");
+      const summaryEl = root.querySelector("#raw-csv-summary");
+      const errorsEl = root.querySelector("#raw-csv-errors");
+      const previewEl = root.querySelector("#raw-csv-preview");
+      const submitBtn = root.querySelector("#raw-csv-submit-btn");
+      let currentActionable = [];
+
+      const refreshPreview = () => {
+        const dupMode = dupModeEl.value;
+        const parsed = parseBulkRawMaterialCsv(textarea.value, {
+          defaultSector: defSectorEl.value,
+          existingMaterials: state.rawMaterials || []
+        });
+        const newRows = parsed.rows.filter((r) => !r.existingMatch);
+        const existingRows = parsed.rows.filter((r) => Boolean(r.existingMatch));
+        currentActionable = dupMode === "update" ? parsed.rows : newRows;
+        const totalStock = currentActionable.reduce((s, r) => s + Number(r.currentStockKg || 0), 0);
+
+        summaryEl.innerHTML = `
+          <div class="bom-ind-grid">
+            <div class="bom-ind-cell">
+              <span class="bom-ind-label">Ready to Import</span>
+              <strong>${currentActionable.length} material${currentActionable.length === 1 ? "" : "s"}</strong>
+              <span class="bom-ind-sub">New ${newRows.length}${dupMode === "update" ? ` • Update ${existingRows.length}` : ` • Skipped ${existingRows.length}`}</span>
+            </div>
+            <div class="bom-ind-cell">
+              <span class="bom-ind-label">Stock Total</span>
+              <strong>${escapeAttr(formatKg(totalStock))} kg</strong>
+              <span class="bom-ind-sub">${parsed.rows.length} valid row(s) parsed</span>
+            </div>
+            <div class="bom-ind-cell">
+              <span class="bom-ind-label">Parse Issues</span>
+              <strong>${parsed.errors.length}</strong>
+              <span class="bom-ind-sub">${parsed.errors.length ? "Check warnings below" : "All rows valid"}</span>
+            </div>
+          </div>
+        `;
+
+        if (parsed.errors.length) {
+          errorsEl.classList.remove("hidden");
+          errorsEl.style.display = "grid";
+          errorsEl.innerHTML = `
+            <strong>Skipped / Warnings (${parsed.errors.length})</strong>
+            <div style="max-height:90px; overflow-y:auto;">
+              ${parsed.errors.slice(0, 15).map((e) => `<div>• ${escapeAttr(e)}</div>`).join("")}
+              ${parsed.errors.length > 15 ? `<div>…and ${parsed.errors.length - 15} more.</div>` : ""}
+            </div>
+          `;
+        } else {
+          errorsEl.classList.add("hidden");
+          errorsEl.style.display = "none";
+          errorsEl.innerHTML = "";
+        }
+
+        if (parsed.rows.length) {
+          previewEl.classList.remove("hidden");
+          previewEl.innerHTML = `
+            <div class="table-wrap" style="max-height:220px; overflow-y:auto;">
+              <table>
+                <thead>
+                  <tr><th>#</th><th>Material</th><th>Sector</th><th>Category</th><th>Stock kg</th><th>Min kg</th><th>Action</th></tr>
+                </thead>
+                <tbody>
+                  ${parsed.rows
+                    .slice(0, 100)
+                    .map((r) => {
+                      const badgeMeta = getMaterialSectorBadgeMeta({ sector: r.sectorId, supplierName: r.supplierName, category: r.category });
+                      const actionBadge = !r.existingMatch
+                        ? `<span class="pill pill-healthy">New</span>`
+                        : dupMode === "update"
+                        ? `<span class="pill pill-warn">Update</span>`
+                        : `<span class="pill pill-neutral">Skip</span>`;
+                      return `
+                        <tr>
+                          <td>${r.lineNumber}</td>
+                          <td><strong>${escapeAttr(r.name)}</strong><div style="font-size:11px; color:var(--muted);">${escapeAttr(r.supplierName)}</div></td>
+                          <td><span class="pill ${badgeMeta.pillClass}" style="padding:1px 6px; font-size:10px;">${escapeAttr(badgeMeta.shortLabel)}</span></td>
+                          <td>${escapeAttr(r.category)}</td>
+                          <td>${escapeAttr(formatKg(r.currentStockKg))}</td>
+                          <td>${escapeAttr(formatKg(r.reorderThresholdKg))}</td>
+                          <td>${actionBadge}</td>
+                        </tr>
+                      `;
+                    })
+                    .join("")}
+                </tbody>
+              </table>
+            </div>
+          `;
+        } else {
+          previewEl.classList.add("hidden");
+          previewEl.innerHTML = "";
+        }
+
+        submitBtn.textContent = `Import Materials (${currentActionable.length})`;
+        submitBtn.disabled = currentActionable.length === 0;
+      };
+
+      fileInput.onchange = async () => {
+        const file = fileInput.files?.[0];
+        if (!file) return;
+        fileBadge.textContent = `Reading ${file.name}...`;
+        try {
+          const text = await readSpreadsheetFileAsText(file);
+          textarea.value = text;
+          fileBadge.textContent = `Loaded: ${file.name}`;
+          refreshPreview();
+        } catch (err) {
+          fileBadge.textContent = "";
+          actions.showToast?.(err?.message || "Could not read selected file.");
+        }
+      };
+
+      root.querySelector("#raw-xls-dl-tpl-btn").onclick = () => {
+        actions.downloadTextFile?.(
+          `raw_materials_import_template_${todayIsoDate()}.xls`,
+          buildRawMaterialImportTemplateXls(),
+          "application/vnd.ms-excel"
+        );
+      };
+      root.querySelector("#raw-csv-dl-tpl-btn").onclick = () => {
+        actions.downloadTextFile?.(
+          `raw_materials_import_template_${todayIsoDate()}.csv`,
+          buildRawMaterialImportCsvTemplate(),
+          "text/csv;charset=utf-8;"
+        );
+      };
+      root.querySelector("#raw-csv-copy-clip-btn").onclick = () => {
+        actions.copyTextToClipboard?.(buildRawMaterialImportTemplateTsv(), "Copied Raw Materials template clip.");
+      };
+      root.querySelector("#raw-csv-paste-clip-btn").onclick = async () => {
+        if (!navigator.clipboard?.readText) {
+          textarea.focus();
+          actions.showToast?.("Press Ctrl+V inside the text box to paste.");
+          return;
+        }
+        try {
+          const clip = await navigator.clipboard.readText();
+          if (clip && clip.trim()) {
+            textarea.value = clip;
+            fileBadge.textContent = "Pasted from clipboard";
+            refreshPreview();
+          } else {
+            actions.showToast?.("Clipboard is empty.");
+          }
+        } catch (_) {
+          textarea.focus();
+          actions.showToast?.("Clipboard blocked. Press Ctrl+V inside the text box.");
+        }
+      };
+
+      defSectorEl.onchange = refreshPreview;
+      dupModeEl.onchange = refreshPreview;
+      textarea.oninput = refreshPreview;
+      root.querySelector("#raw-csv-switch-multi-btn").onclick = () => openMultiRawMaterialsModal(state, actions);
+      root.querySelector("#raw-csv-cancel-btn").onclick = closeModal;
+
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        if (!currentActionable.length) return;
+        await actions.saveBulkRawMaterials(currentActionable, {
+          duplicateMode: dupModeEl.value,
+          sourceLabel: isXlsMode ? "Imported Raw Materials (XLS)" : "Imported Raw Materials (CSV)"
+        });
+      };
+
+      refreshPreview();
+    }
+  );
+}
+
+// =========================================================================
+// FEED BOM: BULK ADD, TEMPLATE & CSV/XLS IMPORT MODALS
+// =========================================================================
+
+export function openMultiBomModal(state, actions, opts = {}) {
+  const plantOptions = getPlantOptions(state);
+  const defaultSection = defaultPlantForState(state);
+  const defaultBomType =
+    opts?.defaultBomType ||
+    (state?.bomTypeFilter && state.bomTypeFilter !== "ALL" ? state.bomTypeFilter : "FINISHED_GOODS");
+  const existingBoms = state?.boms || [];
+  const existingMaterials = state?.rawMaterials || [];
+
+  const makeBlankRow = (prev = null) => ({
+    bomType: prev?.bomType || defaultBomType,
+    productName: prev?.productName || "",
+    section: prev?.section || defaultSection,
+    batchBaseKg: prev?.batchBaseKg || (defaultBomType === "PREMIX" ? "100" : defaultBomType === "BASEMIX" ? "500" : "1000"),
+    yieldLossPct: prev?.yieldLossPct || "1.5",
+    materialName: "",
+    category: RAW_CATEGORIES[0],
+    inclusionPct: "",
+    lineNotes: "",
+    formulaNotes: prev?.formulaNotes || ""
+  });
+
+  const draftRows = [makeBlankRow(), makeBlankRow(), makeBlankRow()];
+  let duplicateMode = "skip";
+  let autoCreateMissing = true;
+
+  const matNamesDatalist = existingMaterials
+    .map((m) => `<option value="${escapeAttr(m.name)}"></option>`)
+    .join("");
+
+  openModal(
+    "Add Multiple Feed BOMs & Ingredients",
+    `
+      <form id="multi-bom-form" class="form-grid">
+        <div class="sku-bulk-toolbar">
+          <div class="sim-group">
+            <label for="multi-bom-default-stage">Default Stage:</label>
+            <select id="multi-bom-default-stage">
+              ${BOM_TYPE_OPTIONS.map((t) => `<option value="${escapeAttr(t.id)}" ${t.id === defaultBomType ? "selected" : ""}>${escapeAttr(t.label)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="sim-group">
+            <label for="multi-bom-default-section">Default Plant:</label>
+            <select id="multi-bom-default-section">
+              ${plantOptions.map((sec) => `<option value="${escapeAttr(sec)}" ${sec === defaultSection ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="sim-group">
+            <label for="multi-bom-dup-mode">Existing BOM:</label>
+            <select id="multi-bom-dup-mode">
+              <option value="skip" selected>Skip Existing</option>
+              <option value="update">Update Existing</option>
+            </select>
+          </div>
+          <div class="bom-toolbar-actions">
+            <button type="button" id="multi-bom-apply-defaults-btn" class="btn btn-sm">Apply Defaults to All</button>
+            <button type="button" id="multi-bom-add-row-btn" class="btn btn-sm">+ Add Row</button>
+            <button type="button" id="multi-bom-add-5-btn" class="btn btn-sm">+ 5 Rows</button>
+            <button type="button" id="multi-bom-paste-clip-btn" class="btn btn-sm">Paste Clip</button>
+            <button type="button" id="multi-bom-template-btn" class="btn btn-sm">Template</button>
+            <button type="button" id="multi-bom-switch-csv-btn" class="btn btn-sm">Import XLS / CSV</button>
+          </div>
+        </div>
+
+        <label style="font-size:12px; display:flex; align-items:center; gap:6px; color:var(--muted);">
+          <input type="checkbox" id="multi-bom-autocreate-chk" checked />
+          Auto-create missing raw materials / premix / basemix items in Raw Materials inventory (with 0 kg stock)
+        </label>
+
+        <div id="multi-bom-paste-box" class="sku-csv-dropzone hidden" style="padding:10px 12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+            <strong style="font-size:12px;">Paste Excel / Google Sheets / CSV BOM Rows</strong>
+            <div class="bom-toolbar-actions">
+              <button type="button" id="multi-bom-paste-apply-btn" class="btn btn-primary btn-sm">Load into Grid</button>
+              <button type="button" id="multi-bom-paste-close-btn" class="btn btn-sm">Hide</button>
+            </div>
+          </div>
+          <textarea id="multi-bom-paste-textarea" rows="3" placeholder="Paste rows copied from Excel, Google Sheets, or the Feed BOM Template here..." style="font-family:monospace; font-size:12px; width:100%;"></textarea>
+        </div>
+
+        <div id="multi-bom-summary" class="bom-summary-indicator" style="margin-top:0;"></div>
+
+        <div class="table-wrap sku-bulk-table-wrap">
+          <table class="sku-bulk-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Stage</th>
+                <th>Formula Name *</th>
+                <th>Plant</th>
+                <th>Base kg</th>
+                <th>Ingredient Name *</th>
+                <th>Category</th>
+                <th>Incl. % *</th>
+                <th>Formula Notes</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="multi-bom-tbody"></tbody>
+          </table>
+        </div>
+        <datalist id="multi-bom-materials-dl">${matNamesDatalist}</datalist>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+          <span style="font-size:12px; color:var(--muted);">Repeat the same Formula Name on multiple rows to group ingredients into one BOM.</span>
+          <div class="action-cell">
+            <button type="button" id="multi-bom-cancel-btn" class="btn btn-sm">Cancel</button>
+            <button type="submit" id="multi-bom-submit-btn" class="btn btn-primary">Save All BOMs (0)</button>
+          </div>
+        </div>
+      </form>
+    `,
+    (root) => {
+      root.querySelector(".modal")?.classList.add("modal-wide");
+      const form = root.querySelector("#multi-bom-form");
+      const defStageEl = root.querySelector("#multi-bom-default-stage");
+      const defSecEl = root.querySelector("#multi-bom-default-section");
+      const dupModeEl = root.querySelector("#multi-bom-dup-mode");
+      const autoCreateEl = root.querySelector("#multi-bom-autocreate-chk");
+      const tbody = root.querySelector("#multi-bom-tbody");
+      const summaryEl = root.querySelector("#multi-bom-summary");
+      const submitBtn = root.querySelector("#multi-bom-submit-btn");
+      const pasteBox = root.querySelector("#multi-bom-paste-box");
+      const pasteArea = root.querySelector("#multi-bom-paste-textarea");
+
+      const matByLower = new Map(existingMaterials.map((m) => [String(m.name || "").trim().toLowerCase(), m]));
+
+      const computeGrouped = () => {
+        const grouped = new Map();
+        let lineCount = 0;
+        for (const r of draftRows) {
+          const productName = String(r.productName || "").trim().slice(0, 120);
+          const materialName = String(r.materialName || "").trim().slice(0, 120);
+          const pct = Number(r.inclusionPct);
+          if (!productName || !materialName || !Number.isFinite(pct) || pct < 0 || pct > 100 || String(r.inclusionPct).trim() === "") {
+            continue;
+          }
+          const bomType = resolveBomTypeInput(r.bomType, defStageEl.value);
+          const section = r.section || defSecEl.value;
+          const key = `${bomType}__${productName.toLowerCase()}__${section.toUpperCase()}`;
+          if (!grouped.has(key)) {
+            const existingMatch = findMatchingExistingBom(existingBoms, productName, bomType, section);
+            grouped.set(key, {
+              key,
+              bomType,
+              productName,
+              section,
+              batchBaseKg: Math.min(100000, Math.max(1, Number(r.batchBaseKg || 1000) || 1000)),
+              yieldLossPct: Math.min(50, Math.max(0, Number(r.yieldLossPct ?? 1.5) || 0)),
+              notes: String(r.formulaNotes || "").trim().slice(0, 240),
+              lines: [],
+              missingMaterials: [],
+              existingMatch
+            });
+          }
+          const grp = grouped.get(key);
+          if (grp.lines.some((l) => l.materialName.toLowerCase() === materialName.toLowerCase())) continue;
+          const matchedMat = matByLower.get(materialName.toLowerCase()) || null;
+          const category = resolveRawCategoryInput(r.category, matchedMat ? inferMaterialSector(matchedMat).id : "MACRO", matchedMat?.category || "");
+          grp.lines.push({
+            materialId: matchedMat?.id || "",
+            materialName,
+            category,
+            inclusionPct: Number(pct.toFixed(4)),
+            notes: String(r.lineNotes || matchedMat?.supplierName || "").trim().slice(0, 120)
+          });
+          if (!matchedMat && !grp.missingMaterials.some((m) => m.name.toLowerCase() === materialName.toLowerCase())) {
+            grp.missingMaterials.push({
+              name: materialName,
+              category,
+              currentStockKg: 0,
+              reorderThresholdKg: 100,
+              usageSharePct: Math.min(100, Math.max(0.1, Number(pct || 5))),
+              leadTimeDays: 3,
+              safetyDays: 2,
+              supplierName: "Added via Bulk BOM",
+              alertsEnabled: true
+            });
+          }
+          lineCount += 1;
+        }
+        const allGroups = [...grouped.values()].map((g) => ({
+          ...g,
+          totalPct: Number(g.lines.reduce((s, l) => s + Number(l.inclusionPct || 0), 0).toFixed(4))
+        }));
+        const actionable = duplicateMode === "update" ? allGroups : allGroups.filter((g) => !g.existingMatch);
+        return { allGroups, actionable, lineCount };
+      };
+
+      const renderSummary = () => {
+        const { allGroups, actionable, lineCount } = computeGrouped();
+        const newCount = actionable.filter((g) => !g.existingMatch).length;
+        const updCount = actionable.filter((g) => Boolean(g.existingMatch)).length;
+        const missingSet = new Set();
+        actionable.forEach((g) => g.missingMaterials.forEach((m) => missingSet.add(m.name.toLowerCase())));
+        summaryEl.innerHTML = `
+          <div class="bom-ind-grid">
+            <div class="bom-ind-cell">
+              <span class="bom-ind-label">Grouped BOM Formulas</span>
+              <strong>${actionable.length} formula${actionable.length === 1 ? "" : "s"}</strong>
+              <span class="bom-ind-sub">New ${newCount}${duplicateMode === "update" ? ` • Update ${updCount}` : ` • Skipped ${allGroups.length - actionable.length}`}</span>
+            </div>
+            <div class="bom-ind-cell">
+              <span class="bom-ind-label">Ingredient Lines</span>
+              <strong>${lineCount}</strong>
+              <span class="bom-ind-sub">${draftRows.length} row(s) in grid</span>
+            </div>
+            <div class="bom-ind-cell">
+              <span class="bom-ind-label">New Inventory Items</span>
+              <strong>${autoCreateMissing ? missingSet.size : 0}</strong>
+              <span class="bom-ind-sub">${missingSet.size ? (autoCreateMissing ? "Will auto-create at 0 kg" : `${missingSet.size} unmatched (won't create)`) : "All matched in inventory"}</span>
+            </div>
+          </div>
+        `;
+        submitBtn.textContent = `Save All BOMs (${actionable.length})`;
+        submitBtn.disabled = actionable.length === 0;
+      };
+
+      const renderRows = () => {
+        tbody.innerHTML = draftRows
+          .map(
+            (r, idx) => `
+              <tr data-bom-row-idx="${idx}">
+                <td style="font-size:11px; color:var(--muted);">${idx + 1}</td>
+                <td>
+                  <select data-field="bomType" style="min-width:118px;">
+                    ${BOM_TYPE_OPTIONS.map((t) => `<option value="${escapeAttr(t.id)}" ${t.id === r.bomType ? "selected" : ""}>${escapeAttr(t.shortLabel)}</option>`).join("")}
+                  </select>
+                </td>
+                <td><input type="text" data-field="productName" value="${escapeAttr(r.productName)}" placeholder="e.g., Hog Grower Mash" style="min-width:155px;" /></td>
+                <td>
+                  <select data-field="section" style="min-width:118px;">
+                    ${plantOptions.map((sec) => `<option value="${escapeAttr(sec)}" ${sec === r.section ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
+                  </select>
+                </td>
+                <td><input type="number" step="1" min="1" max="100000" data-field="batchBaseKg" value="${escapeAttr(r.batchBaseKg)}" style="width:74px;" /></td>
+                <td><input type="text" list="multi-bom-materials-dl" data-field="materialName" value="${escapeAttr(r.materialName)}" placeholder="Pick or type ingredient" style="min-width:160px;" /></td>
+                <td>
+                  <select data-field="category" style="min-width:120px;">
+                    ${RAW_CATEGORIES.map((c) => `<option value="${escapeAttr(c)}" ${c === r.category ? "selected" : ""}>${escapeAttr(c)}</option>`).join("")}
+                  </select>
+                </td>
+                <td><input type="number" step="0.01" min="0" max="100" data-field="inclusionPct" value="${escapeAttr(r.inclusionPct)}" placeholder="%" style="width:68px;" /></td>
+                <td><input type="text" data-field="formulaNotes" value="${escapeAttr(r.formulaNotes)}" placeholder="Optional" style="min-width:110px;" /></td>
+                <td><button type="button" class="btn btn-danger btn-sm" data-remove-bom-row="${idx}" ${draftRows.length <= 1 ? "disabled" : ""} style="padding:3px 8px;">×</button></td>
+              </tr>
+            `
+          )
+          .join("");
+
+        tbody.querySelectorAll("tr[data-bom-row-idx]").forEach((tr) => {
+          const idx = Number(tr.dataset.bomRowIdx);
+          tr.querySelectorAll("[data-field]").forEach((el) => {
+            const field = el.dataset.field;
+            const handle = () => {
+              draftRows[idx][field] = el.value;
+              if (field === "materialName") {
+                const matched = matByLower.get(String(el.value || "").trim().toLowerCase());
+                if (matched && RAW_CATEGORIES.includes(matched.category)) {
+                  draftRows[idx].category = matched.category;
+                  const catSel = tr.querySelector('[data-field="category"]');
+                  if (catSel) catSel.value = matched.category;
+                }
+              }
+              renderSummary();
+            };
+            el.addEventListener("input", handle);
+            el.addEventListener("change", handle);
+          });
+        });
+
+        tbody.querySelectorAll("[data-remove-bom-row]").forEach((btn) => {
+          btn.onclick = () => {
+            const idx = Number(btn.dataset.removeBomRow);
+            if (draftRows.length > 1) {
+              draftRows.splice(idx, 1);
+              renderRows();
+            }
+          };
+        });
+
+        renderSummary();
+      };
+
+      const applyClipTextToGrid = (rawText) => {
+        const parsed = parseBulkBomCsv(rawText, {
+          plantSections: plantOptions,
+          defaultSection: defSecEl.value,
+          defaultBomType: defStageEl.value,
+          existingBoms,
+          existingMaterials
+        });
+        if (!parsed.lineRows.length) {
+          actions.showToast?.(parsed.errors[0] || "No valid BOM ingredient rows found in clip.");
+          return false;
+        }
+        while (draftRows.length && !String(draftRows[draftRows.length - 1].productName || "").trim() && !String(draftRows[draftRows.length - 1].materialName || "").trim()) {
+          draftRows.pop();
+        }
+        parsed.lineRows.forEach((r) => {
+          draftRows.push({
+            bomType: r.bomType,
+            productName: r.productName,
+            section: r.section,
+            batchBaseKg: String(r.batchBaseKg),
+            yieldLossPct: String(r.yieldLossPct),
+            materialName: r.materialName,
+            category: r.category,
+            inclusionPct: String(r.inclusionPct),
+            lineNotes: r.lineNotes,
+            formulaNotes: r.formulaNotes
+          });
+        });
+        renderRows();
+        pasteBox.classList.add("hidden");
+        pasteArea.value = "";
+        actions.showToast?.(`Loaded ${parsed.lineRows.length} BOM line(s) into grid.`);
+        return true;
+      };
+
+      dupModeEl.onchange = () => {
+        duplicateMode = dupModeEl.value;
+        renderSummary();
+      };
+      autoCreateEl.onchange = () => {
+        autoCreateMissing = Boolean(autoCreateEl.checked);
+        renderSummary();
+      };
+      root.querySelector("#multi-bom-apply-defaults-btn").onclick = () => {
+        const stage = defStageEl.value;
+        const sec = defSecEl.value;
+        draftRows.forEach((r) => {
+          r.bomType = stage;
+          r.section = sec;
+        });
+        renderRows();
+        actions.showToast?.("Applied default stage & plant to all rows.");
+      };
+      root.querySelector("#multi-bom-add-row-btn").onclick = () => {
+        draftRows.push(makeBlankRow(draftRows[draftRows.length - 1]));
+        renderRows();
+      };
+      root.querySelector("#multi-bom-add-5-btn").onclick = () => {
+        const prev = draftRows[draftRows.length - 1];
+        for (let i = 0; i < 5; i += 1) draftRows.push(makeBlankRow(prev));
+        renderRows();
+      };
+      root.querySelector("#multi-bom-paste-clip-btn").onclick = async () => {
+        if (navigator.clipboard?.readText) {
+          try {
+            const clip = await navigator.clipboard.readText();
+            if (clip && clip.trim()) {
+              pasteArea.value = clip;
+              if (applyClipTextToGrid(clip)) return;
+            }
+          } catch (_) {
+            // Fall back to inline paste textarea
+          }
+        }
+        pasteBox.classList.toggle("hidden");
+        if (!pasteBox.classList.contains("hidden")) pasteArea.focus();
+      };
+      root.querySelector("#multi-bom-paste-apply-btn").onclick = () => applyClipTextToGrid(pasteArea.value);
+      root.querySelector("#multi-bom-paste-close-btn").onclick = () => pasteBox.classList.add("hidden");
+      root.querySelector("#multi-bom-template-btn").onclick = () => openBomTemplateModal(state, actions);
+      root.querySelector("#multi-bom-switch-csv-btn").onclick = () => openImportBomModal(state, actions, "xls");
+      root.querySelector("#multi-bom-cancel-btn").onclick = closeModal;
+
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        const { actionable } = computeGrouped();
+        if (!actionable.length) return;
+        await actions.saveBulkBoms(actionable, {
+          duplicateMode,
+          autoCreateMissingMaterials: autoCreateMissing,
+          sourceLabel: "Bulk Added Feed BOMs"
+        });
+      };
+
+      renderRows();
+    }
+  );
+}
+
+export function openBomTemplateModal(state, actions) {
+  const fullClip = buildBomImportTemplateTsv();
+  const headersOnlyClip = buildBomImportTemplateHeadersTsv();
+  const liveBoms = state?.boms || [];
+  const liveClip = buildBomExportTsv(liveBoms);
+
+  openModal(
+    "Feed BOM Template & Copy-Paste Clips",
+    `
+      <div class="form-grid">
+        <div class="sku-csv-dropzone">
+          <div style="display:grid; gap:4px;">
+            <strong style="font-size:13px;">Download Template File</strong>
+            <div style="font-size:12px; color:var(--muted); line-height:1.45;">
+              Download an Excel-ready <code>.xls</code> or <code>.csv</code> template. Repeat the same <strong>Formula Name</strong> across rows to include multiple ingredients per BOM, then upload via <strong>Import XLS</strong> or <strong>Import CSV</strong>.
+            </div>
+          </div>
+          <div class="bom-toolbar-actions">
+            <button type="button" id="bom-tpl-dl-xls-btn" class="btn btn-primary btn-sm">Download XLS Template</button>
+            <button type="button" id="bom-tpl-dl-csv-btn" class="btn btn-sm">Download CSV Template</button>
+          </div>
+        </div>
+
+        <div class="sku-csv-dropzone" style="background:#f8fafc; border-color:var(--border);">
+          <div style="display:grid; gap:4px;">
+            <strong style="font-size:13px;">Easy Copy &amp; Paste Clips (Excel / Google Sheets / Grid)</strong>
+            <div style="font-size:12px; color:var(--muted); line-height:1.45;">
+              One click copies tab-separated columns ready to paste into Excel, Google Sheets, <strong>Import XLS / CSV</strong>, or <strong>+ Add Multiple BOMs</strong>.
+            </div>
+          </div>
+          <div class="bom-toolbar-actions">
+            <button type="button" id="bom-tpl-copy-full-btn" class="btn btn-sm">Copy Template Clip (Headers + 4 Lines)</button>
+            <button type="button" id="bom-tpl-copy-headers-btn" class="btn btn-sm">Copy Headers Only</button>
+            <button type="button" id="bom-tpl-copy-live-btn" class="btn btn-sm" ${liveBoms.length ? "" : "disabled"}>Copy Live BOMs (${liveBoms.length})</button>
+          </div>
+          <div class="form-field" style="margin-top:4px;">
+            <label for="bom-tpl-clip-preview">Tab-Separated Clip Preview</label>
+            <textarea id="bom-tpl-clip-preview" rows="5" readonly style="font-family:monospace; font-size:12px; background:#ffffff;">${escapeAttr(fullClip)}</textarea>
+          </div>
+          <div style="font-size:11px; color:var(--muted);">
+            Valid Stages: <code>PREMIX</code>, <code>BASEMIX</code>, <code>FINISHED_GOODS</code> • Plants: ${resolveWorkspacePlants(state).map((p) => `<code>${escapeAttr(p)}</code>`).join(", ")}
+          </div>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+          <div class="bom-toolbar-actions">
+            <button type="button" id="bom-tpl-goto-import-xls-btn" class="btn btn-sm">Open Import XLS</button>
+            <button type="button" id="bom-tpl-goto-import-csv-btn" class="btn btn-sm">Open Import CSV</button>
+            <button type="button" id="bom-tpl-goto-multi-btn" class="btn btn-sm">Open Multiple BOMs Grid</button>
+          </div>
+          <button type="button" id="bom-tpl-close-btn" class="btn btn-sm">Close</button>
+        </div>
+      </div>
+    `,
+    (root) => {
+      root.querySelector(".modal")?.classList.add("modal-wide");
+      const previewEl = root.querySelector("#bom-tpl-clip-preview");
+      root.querySelector("#bom-tpl-dl-xls-btn").onclick = () => {
+        actions.downloadTextFile?.(
+          `feed_bom_import_template_${todayIsoDate()}.xls`,
+          buildBomImportTemplateXls(),
+          "application/vnd.ms-excel"
+        );
+      };
+      root.querySelector("#bom-tpl-dl-csv-btn").onclick = () => {
+        actions.downloadTextFile?.(
+          `feed_bom_import_template_${todayIsoDate()}.csv`,
+          buildBomImportCsvTemplate(),
+          "text/csv;charset=utf-8;"
+        );
+      };
+      root.querySelector("#bom-tpl-copy-full-btn").onclick = () => {
+        previewEl.value = fullClip;
+        actions.copyTextToClipboard?.(fullClip, "Copied Feed BOM template clip to clipboard.");
+      };
+      root.querySelector("#bom-tpl-copy-headers-btn").onclick = () => {
+        previewEl.value = headersOnlyClip;
+        actions.copyTextToClipboard?.(headersOnlyClip, "Copied Feed BOM template headers to clipboard.");
+      };
+      root.querySelector("#bom-tpl-copy-live-btn").onclick = () => {
+        previewEl.value = liveClip;
+        actions.copyTextToClipboard?.(liveClip, `Copied ${liveBoms.length} live BOM(s) to clipboard.`);
+      };
+      root.querySelector("#bom-tpl-goto-import-xls-btn").onclick = () => openImportBomModal(state, actions, "xls");
+      root.querySelector("#bom-tpl-goto-import-csv-btn").onclick = () => openImportBomModal(state, actions, "csv");
+      root.querySelector("#bom-tpl-goto-multi-btn").onclick = () => openMultiBomModal(state, actions);
+      root.querySelector("#bom-tpl-close-btn").onclick = closeModal;
+    }
+  );
+}
+
+export function openImportBomModal(state, actions, initialMode = "csv") {
+  const isXlsMode = initialMode === "xls";
+  const plantOptions = getPlantOptions(state);
+  const defaultSection = defaultPlantForState(state);
+  const defaultBomType =
+    state?.bomTypeFilter && state.bomTypeFilter !== "ALL" ? state.bomTypeFilter : "FINISHED_GOODS";
+
+  openModal(
+    isXlsMode ? "Import Feed BOMs from XLS / Excel" : "Import Feed BOMs from CSV",
+    `
+      <form id="import-bom-csv-form" class="form-grid">
+        <div class="sku-csv-dropzone">
+          <div style="display:grid; gap:4px;">
+            <strong style="font-size:13px;">Upload XLS / XLSX / CSV File or Paste Excel / Sheets Clip</strong>
+            <div style="font-size:12px; color:var(--muted); line-height:1.45;">
+              Supported columns: <code>BOM Stage, Formula Name, Plant Section, Batch Base (kg), Yield Loss (%), Ingredient Name, Ingredient Category, Inclusion (%), Line Notes, Formula Notes</code>
+            </div>
+          </div>
+          <div class="bom-toolbar-actions">
+            <label class="btn btn-primary btn-sm" style="cursor:pointer;">
+              ${isXlsMode ? "Choose XLS / Excel File" : "Choose CSV / XLS File"}
+              <input id="bom-csv-file-input" type="file" accept=".xls,.xlsx,.csv,.tsv,.txt,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,text/tab-separated-values" style="display:none;" />
+            </label>
+            <button type="button" id="bom-xls-dl-tpl-btn" class="btn btn-sm">Download XLS Template</button>
+            <button type="button" id="bom-csv-dl-tpl-btn" class="btn btn-sm">Download CSV Template</button>
+            <button type="button" id="bom-csv-copy-clip-btn" class="btn btn-sm">Copy Template Clip</button>
+            <button type="button" id="bom-csv-paste-clip-btn" class="btn btn-sm">Paste Clipboard</button>
+          </div>
+          <div id="bom-csv-file-badge" style="font-size:12px; color:var(--emerald-dark); font-weight:600;"></div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="bom-csv-default-stage">Default BOM Stage (when omitted)</label>
+            <select id="bom-csv-default-stage">
+              ${BOM_TYPE_OPTIONS.map((t) => `<option value="${escapeAttr(t.id)}" ${t.id === defaultBomType ? "selected" : ""}>${escapeAttr(t.label)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="bom-csv-default-section">Default Plant Section (when omitted)</label>
+            <select id="bom-csv-default-section">
+              ${plantOptions.map((sec) => `<option value="${escapeAttr(sec)}" ${sec === defaultSection ? "selected" : ""}>${escapeAttr(sec)}</option>`).join("")}
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row-2" style="align-items:center;">
+          <div class="form-field">
+            <label for="bom-csv-dup-mode">If Formula Already Exists</label>
+            <select id="bom-csv-dup-mode">
+              <option value="skip" selected>Skip Existing BOMs (Recommended)</option>
+              <option value="update">Update Existing BOMs</option>
+            </select>
+          </div>
+          <label style="font-size:12px; display:flex; align-items:center; gap:6px; color:var(--muted); margin-top:16px;">
+            <input type="checkbox" id="bom-csv-autocreate-chk" checked />
+            Auto-create missing raw materials in inventory (0 kg stock)
+          </label>
+        </div>
+
+        <div class="form-field">
+          <label for="bom-csv-textarea">Spreadsheet / CSV / Paste Clip Content</label>
+          <textarea id="bom-csv-textarea" rows="6" placeholder="Paste rows from Excel, Google Sheets, or CSV here..." style="font-family:monospace; font-size:12px;"></textarea>
+        </div>
+
+        <div id="bom-csv-summary" class="bom-summary-indicator" style="margin-top:0;"></div>
+        <div id="bom-csv-errors" class="banner banner-warn hidden" style="display:grid; gap:4px; margin:0; padding:10px 12px; font-size:12px;"></div>
+        <div id="bom-csv-preview" class="sku-csv-preview-box hidden"></div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+          <button type="button" id="bom-csv-switch-multi-btn" class="btn btn-sm">Switch to Manual Multi-BOM Grid</button>
+          <div class="action-cell">
+            <button type="button" id="bom-csv-cancel-btn" class="btn btn-sm">Cancel</button>
+            <button type="submit" id="bom-csv-submit-btn" class="btn btn-primary" disabled>Import BOMs (0)</button>
+          </div>
+        </div>
+      </form>
+    `,
+    (root) => {
+      root.querySelector(".modal")?.classList.add("modal-wide");
+      const form = root.querySelector("#import-bom-csv-form");
+      const fileInput = root.querySelector("#bom-csv-file-input");
+      const fileBadge = root.querySelector("#bom-csv-file-badge");
+      const defStageEl = root.querySelector("#bom-csv-default-stage");
+      const defSecEl = root.querySelector("#bom-csv-default-section");
+      const dupModeEl = root.querySelector("#bom-csv-dup-mode");
+      const autoCreateEl = root.querySelector("#bom-csv-autocreate-chk");
+      const textarea = root.querySelector("#bom-csv-textarea");
+      const summaryEl = root.querySelector("#bom-csv-summary");
+      const errorsEl = root.querySelector("#bom-csv-errors");
+      const previewEl = root.querySelector("#bom-csv-preview");
+      const submitBtn = root.querySelector("#bom-csv-submit-btn");
+      let currentActionable = [];
+
+      const refreshPreview = () => {
+        const dupMode = dupModeEl.value;
+        const parsed = parseBulkBomCsv(textarea.value, {
+          plantSections: plantOptions,
+          defaultSection: defSecEl.value,
+          defaultBomType: defStageEl.value,
+          existingBoms: state.boms || [],
+          existingMaterials: state.rawMaterials || []
+        });
+        const newBoms = parsed.boms.filter((b) => !b.existingMatch);
+        const existingBoms = parsed.boms.filter((b) => Boolean(b.existingMatch));
+        currentActionable = dupMode === "update" ? parsed.boms : newBoms;
+
+        const missingSet = new Set();
+        currentActionable.forEach((b) => b.missingMaterials.forEach((m) => missingSet.add(m.name.toLowerCase())));
+
+        summaryEl.innerHTML = `
+          <div class="bom-ind-grid">
+            <div class="bom-ind-cell">
+              <span class="bom-ind-label">Ready to Import</span>
+              <strong>${currentActionable.length} formula${currentActionable.length === 1 ? "" : "s"}</strong>
+              <span class="bom-ind-sub">New ${newBoms.length}${dupMode === "update" ? ` • Update ${existingBoms.length}` : ` • Skipped ${existingBoms.length}`}</span>
+            </div>
+            <div class="bom-ind-cell">
+              <span class="bom-ind-label">Parsed Lines</span>
+              <strong>${parsed.lineRows.length}</strong>
+              <span class="bom-ind-sub">${autoCreateEl.checked ? `${missingSet.size} new material(s)` : `${missingSet.size} unmatched`}</span>
+            </div>
+            <div class="bom-ind-cell">
+              <span class="bom-ind-label">Parse Issues</span>
+              <strong>${parsed.errors.length}</strong>
+              <span class="bom-ind-sub">${parsed.errors.length ? "Check warnings below" : "All rows valid"}</span>
+            </div>
+          </div>
+        `;
+
+        if (parsed.errors.length) {
+          errorsEl.classList.remove("hidden");
+          errorsEl.style.display = "grid";
+          errorsEl.innerHTML = `
+            <strong>Skipped / Warnings (${parsed.errors.length})</strong>
+            <div style="max-height:90px; overflow-y:auto;">
+              ${parsed.errors.slice(0, 15).map((e) => `<div>• ${escapeAttr(e)}</div>`).join("")}
+              ${parsed.errors.length > 15 ? `<div>…and ${parsed.errors.length - 15} more.</div>` : ""}
+            </div>
+          `;
+        } else {
+          errorsEl.classList.add("hidden");
+          errorsEl.style.display = "none";
+          errorsEl.innerHTML = "";
+        }
+
+        if (parsed.boms.length) {
+          previewEl.classList.remove("hidden");
+          previewEl.innerHTML = `
+            <div class="table-wrap" style="max-height:220px; overflow-y:auto;">
+              <table>
+                <thead>
+                  <tr><th>Stage</th><th>Formula Name</th><th>Plant</th><th>Base kg</th><th>Lines</th><th>Total %</th><th>Action</th></tr>
+                </thead>
+                <tbody>
+                  ${parsed.boms
+                    .slice(0, 100)
+                    .map((b) => {
+                      const bMeta = getBomTypeMeta(b.bomType);
+                      const actionBadge = !b.existingMatch
+                        ? `<span class="pill pill-healthy">New</span>`
+                        : dupMode === "update"
+                        ? `<span class="pill pill-warn">Update</span>`
+                        : `<span class="pill pill-neutral">Skip</span>`;
+                      return `
+                        <tr>
+                          <td><span class="pill ${bMeta.pillClass}" style="padding:1px 6px; font-size:10px;">${escapeAttr(bMeta.shortLabel)}</span></td>
+                          <td><strong>${escapeAttr(b.productName)}</strong>${b.missingMaterials.length ? `<div style="font-size:11px; color:var(--muted);">${b.missingMaterials.length} new material(s)</div>` : ""}</td>
+                          <td>${escapeAttr(b.section)}</td>
+                          <td>${escapeAttr(formatKg(b.batchBaseKg))}</td>
+                          <td>${b.lines.length}</td>
+                          <td>${Number(b.totalPct).toFixed(2)}%</td>
+                          <td>${actionBadge}</td>
+                        </tr>
+                      `;
+                    })
+                    .join("")}
+                </tbody>
+              </table>
+            </div>
+          `;
+        } else {
+          previewEl.classList.add("hidden");
+          previewEl.innerHTML = "";
+        }
+
+        submitBtn.textContent = `Import BOMs (${currentActionable.length})`;
+        submitBtn.disabled = currentActionable.length === 0;
+      };
+
+      fileInput.onchange = async () => {
+        const file = fileInput.files?.[0];
+        if (!file) return;
+        fileBadge.textContent = `Reading ${file.name}...`;
+        try {
+          const text = await readSpreadsheetFileAsText(file);
+          textarea.value = text;
+          fileBadge.textContent = `Loaded: ${file.name}`;
+          refreshPreview();
+        } catch (err) {
+          fileBadge.textContent = "";
+          actions.showToast?.(err?.message || "Could not read selected file.");
+        }
+      };
+
+      root.querySelector("#bom-xls-dl-tpl-btn").onclick = () => {
+        actions.downloadTextFile?.(
+          `feed_bom_import_template_${todayIsoDate()}.xls`,
+          buildBomImportTemplateXls(),
+          "application/vnd.ms-excel"
+        );
+      };
+      root.querySelector("#bom-csv-dl-tpl-btn").onclick = () => {
+        actions.downloadTextFile?.(
+          `feed_bom_import_template_${todayIsoDate()}.csv`,
+          buildBomImportCsvTemplate(),
+          "text/csv;charset=utf-8;"
+        );
+      };
+      root.querySelector("#bom-csv-copy-clip-btn").onclick = () => {
+        actions.copyTextToClipboard?.(buildBomImportTemplateTsv(), "Copied Feed BOM template clip.");
+      };
+      root.querySelector("#bom-csv-paste-clip-btn").onclick = async () => {
+        if (!navigator.clipboard?.readText) {
+          textarea.focus();
+          actions.showToast?.("Press Ctrl+V inside the text box to paste.");
+          return;
+        }
+        try {
+          const clip = await navigator.clipboard.readText();
+          if (clip && clip.trim()) {
+            textarea.value = clip;
+            fileBadge.textContent = "Pasted from clipboard";
+            refreshPreview();
+          } else {
+            actions.showToast?.("Clipboard is empty.");
+          }
+        } catch (_) {
+          textarea.focus();
+          actions.showToast?.("Clipboard blocked. Press Ctrl+V inside the text box.");
+        }
+      };
+
+      defStageEl.onchange = refreshPreview;
+      defSecEl.onchange = refreshPreview;
+      dupModeEl.onchange = refreshPreview;
+      autoCreateEl.onchange = refreshPreview;
+      textarea.oninput = refreshPreview;
+      root.querySelector("#bom-csv-switch-multi-btn").onclick = () => openMultiBomModal(state, actions);
+      root.querySelector("#bom-csv-cancel-btn").onclick = closeModal;
+
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        if (!currentActionable.length) return;
+        await actions.saveBulkBoms(currentActionable, {
+          duplicateMode: dupModeEl.value,
+          autoCreateMissingMaterials: Boolean(autoCreateEl.checked),
+          sourceLabel: isXlsMode ? "Imported Feed BOMs (XLS)" : "Imported Feed BOMs (CSV)"
+        });
+      };
+
+      refreshPreview();
     }
   );
 }
